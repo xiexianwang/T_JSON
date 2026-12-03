@@ -7,8 +7,6 @@ set(CMAKE_DEPENDS_USE_COMPILER FALSE)
 
 project(T-JSON LANGUAGES CXX)
 
-list(APPEND CMAKE_PREFIX_PATH "D:/Coding/Qt/6.11.2/msvc2022_64")
-
 find_package(Qt6 6.5 REQUIRED COMPONENTS Core Widgets Network Gui WebEngineWidgets WebChannel SerialPort Test)
 # Compute Qt binary directory from Qt6_DIR
 get_filename_component(QT_BIN_DIR "${Qt6_DIR}/../../../bin" ABSOLUTE)
@@ -106,6 +104,8 @@ qt_add_executable(T-JSON
     src/infrastructure/modbustransport.h
     src/infrastructure/stm32tcptransport.cpp
     src/infrastructure/stm32tcptransport.h
+    src/infrastructure/MotorFirmwareUpdater.cpp
+    src/infrastructure/MotorFirmwareUpdater.h
     src/infrastructure/devicecommandservice.cpp
     src/infrastructure/devicecommandservice.h
     src/infrastructure/devicecontroller.cpp
@@ -114,6 +114,8 @@ qt_add_executable(T-JSON
     src/infrastructure/configmanager.h
     src/ui/views/devicepropertiesdialog.cpp
     src/ui/views/devicepropertiesdialog.h
+    src/ui/views/rainsensorcalibrationdialog.cpp
+    src/ui/views/rainsensorcalibrationdialog.h
     src/ui/views/wheelredirectfilter.cpp
     src/ui/views/wheelredirectfilter.h
     ui/mapwidget.ui
@@ -129,6 +131,14 @@ qt_add_executable(T-JSON
     src/ui/views/cmdlogdialog.h
     src/infrastructure/ptzforwarder.cpp
     src/infrastructure/ptzforwarder.h
+    src/infrastructure/M2508Turntable.cpp
+    src/infrastructure/M2508Turntable.h
+    src/infrastructure/M2508Channel.cpp
+    src/infrastructure/M2508Channel.h
+    src/ui/views/M2508Controls.cpp
+    src/ui/views/M2508Controls.h
+    src/ui/views/PtzDirectionWheel.cpp
+    src/ui/views/PtzDirectionWheel.h
     resources/resources.qrc
     resources/app.rc
 )

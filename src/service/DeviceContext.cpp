@@ -1,7 +1,8 @@
-﻿#include "DeviceContext.h"
+#include "DeviceContext.h"
 #include "core/EventBus.h"
 #include "core/JsonFrameParser.h"
 #include "core/GeoCalculator.h"
+#include "infrastructure/MotorFirmwareUpdater.h"
 
 DeviceContext::DeviceContext(const QString& deviceId, ConfigManager* cfg, const DeviceConfig& devCfg, QObject *parent)
     : QObject(parent)
@@ -15,6 +16,14 @@ DeviceContext::DeviceContext(const QString& deviceId, ConfigManager* cfg, const 
     m_motor = new DeviceController(m_tcp, m_cfg, &m_devCfg, this);
     m_video = new RtspThread(this);
     m_ptz = new PtzForwarder(this);
+    m_m2508 = new M2508Channel(this);
+    connect(m_m2508, &M2508Channel::commandSent, this, &DeviceContext::commandSent);
+    connect(m_m2508, &M2508Channel::angleServerStatusChanged, this, &DeviceContext::m2508AngleServerStatusChanged);
+    connect(m_m2508, &M2508Channel::angleServerIpChanged, this, [this] {
+        m_m2508SyncAttempt.clear();
+        ++m_m2508SyncRevision;
+        if (!m2508SyncTarget().isEmpty() && isConnected()) queryTofu7Params();
+    });
     setupTimers();
 
     // --- 转发 DeviceController 信号（业务层收口，View 经 Presenter 订阅） ---
@@ -60,6 +69,7 @@ DeviceContext::DeviceContext(const QString& deviceId, ConfigManager* cfg, const 
             m_state->tofuParams.ptzSerialServerAddr = t.ptzSerialServerAddr;
             m_state->tofuParams.tofu6Ip = t.tofu6Ip;
             emit tofu7ParamsReceived(m_state->tofuParams);
+            syncM2508RecognitionIp(doc);
         }
         else if (controlType == "ImageSetting") {
             auto img = ImageSettingData::parse(doc);
@@ -146,6 +156,7 @@ DeviceContext::ShutdownResult DeviceContext::shutdown()
         return result;
     }
     m_lifecycleState = State::ShuttingDown;
+    if (m_firmwareUpdater) m_firmwareUpdater->stop();
 
     // 停止业务定时器
     m_sysParamTimer->stop();
@@ -153,6 +164,7 @@ DeviceContext::ShutdownResult DeviceContext::shutdown()
 
     // 停止 PTZ 转发
     m_ptz->stop();
+    closeM2508Channel();
     result.ptzStopped = true;
 
     // 关闭电机 TCP 和串口
@@ -179,6 +191,7 @@ DeviceContext::ShutdownResult DeviceContext::shutdown()
 void DeviceContext::disconnectNetwork()
 {
     if (!isActive()) return;
+    closeM2508Channel();
     m_tcp->disconnectDevice();
 }
 
@@ -243,25 +256,126 @@ bool DeviceContext::isVideoRunning() const
 void DeviceContext::ptzMove(PtzDir dir)
 {
     if (!isActive()) return;
+    if (m_devCfg.usesM2508()) {
+        if (!m_m2508->isOpen() || !m_devCfg.turntableIpEnabled) return;
+        using Direction = M2508Turntable::Direction;
+        switch (dir) {
+        case PtzDir::Left: m_m2508->send(&M2508Turntable::jog, Direction::Left, m_m2508PositionJog, m_m2508JogValue); break;
+        case PtzDir::Right: m_m2508->send(&M2508Turntable::jog, Direction::Right, m_m2508PositionJog, m_m2508JogValue); break;
+        case PtzDir::Up: m_m2508->send(&M2508Turntable::jog, Direction::Up, m_m2508PositionJog, m_m2508JogValue); break;
+        case PtzDir::Down: m_m2508->send(&M2508Turntable::jog, Direction::Down, m_m2508PositionJog, m_m2508JogValue); break;
+        default: ptzStop(); return;
+        }
+        m_m2508ManualMove = !m_m2508PositionJog;
+        return;
+    }
     m_motor->ptzMove(dir);
 }
 
 void DeviceContext::ptzStop()
 {
     if (!isActive()) return;
+    if (m_devCfg.usesM2508()) {
+        if (m_m2508ManualMove) m_m2508->send(&M2508Turntable::stop);
+        m_m2508ManualMove = false;
+        return;
+    }
     m_motor->ptzStop();
 }
 
 void DeviceContext::ptzMoveTo(double pan, double tilt)
 {
     if (!isActive()) return;
+    if (m_devCfg.usesM2508()) {
+        if (!m_devCfg.turntableIpEnabled) return;
+        m_m2508->send(&M2508Turntable::point, pan, tilt);
+        return;
+    }
     m_motor->ptzMoveTo(pan, tilt);
 }
 
 void DeviceContext::ptzSetZero()
 {
     if (!isActive()) return;
+    if (m_devCfg.usesM2508()) {
+        if (m_devCfg.turntableIpEnabled)
+            m_m2508->send(&M2508Turntable::setZero, false, false, true, false);
+        return;
+    }
     m_motor->ptzSetZero();
+}
+
+void DeviceContext::updateM2508Channel()
+{
+    if (!isActive() || !m_devCfg.usesM2508()) {
+        closeM2508Channel();
+        return;
+    }
+    m_ptz->stop();
+    if (!m_devCfg.turntableIpEnabled) {
+        closeM2508Channel();
+        return;
+    }
+
+    m_m2508->open(m_devCfg.m2508Host, m_devCfg.m2508Port, m_devCfg.serialServerEnabled,
+                  m_devCfg.m2508MockPort, m_devCfg.ptzAddress, M2508Turntable::feedbackPort, m_devCfg.m2508BindIp);
+}
+
+QString DeviceContext::requestM2508RecognitionIpSync()
+{
+    if (!isActive() || !isConnected()) return tr("请先连接识别板的 T-JSON 通道。");
+    if (m2508SyncTarget().isEmpty()) return tr("请先保存 M2508 配置，并确认模拟串口服务器正在监听 TCP 26。");
+    m_m2508SyncAttempt.clear();
+    ++m_m2508SyncRevision;
+    queryTofu7Params();
+    return {};
+}
+
+QString DeviceContext::m2508SyncTarget() const
+{
+    if (!isActive() || !m_devCfg.usesM2508() || !m_devCfg.turntableIpEnabled || !m_devCfg.serialServerEnabled ||
+        m_devCfg.m2508MockPort != DeviceConfig::recognitionBoardPort ||
+        m_m2508->angleServerPort() != DeviceConfig::recognitionBoardPort)
+        return {};
+    return m_m2508->angleServerIp();
+}
+
+void DeviceContext::syncM2508RecognitionIp(const QJsonObject& params)
+{
+    const QString target = m2508SyncTarget();
+    if (target.isEmpty() || m_m2508SyncAttempt == target || !isConnected()) return;
+    const auto reportedIp = params.value(QStringLiteral("PTZSerialportServerAddr"));
+    if (!reportedIp.isString() || reportedIp.toString() == target) return;
+
+    // 0x0D 会写入整组参数，只用设备完整上报的值构造更新。
+    for (const char* key : {"Tofu7PixSize", "Tofu7MinFocalLength", "Tofu6PixSize", "Tofu6MinFocalLength",
+                            "Tofu6ExpectedSize", "Tofu6ZeroOffsetX", "Tofu6ZeroOffsetY"}) {
+        if (!params.value(QLatin1String(key)).isDouble()) return;
+    }
+    if (!params.value(QStringLiteral("Tofu6IPAddr")).isString()) return;
+
+    auto updated = m_state->tofuParams;
+    updated.ptzSerialServerAddr = target;
+    m_m2508SyncAttempt = target;
+    setTofu7Params(updated);
+    const auto revision = m_m2508SyncRevision;
+    QTimer::singleShot(1000, this, [this, revision, target] {
+        if (revision == m_m2508SyncRevision && isConnected() && m2508SyncTarget() == target)
+            queryTofu7Params();
+    });
+}
+
+void DeviceContext::closeM2508Channel()
+{
+    m_m2508->close();
+    m_m2508ManualMove = false;
+}
+
+void DeviceContext::setM2508Jog(bool position, double value)
+{
+    if (m_m2508PositionJog != position && m_m2508ManualMove) ptzStop();
+    m_m2508PositionJog = position;
+    m_m2508JogValue = value;
 }
 
 // ============================================================================
@@ -369,6 +483,12 @@ void DeviceContext::posReset(bool enable)
     m_motor->posReset(enable);
 }
 
+void DeviceContext::setLight(bool enable)
+{
+    if (!isActive()) return;
+    m_motor->setLight(enable);
+}
+
 // ============================================================================
 // 框选/点选跟踪
 // ============================================================================
@@ -427,7 +547,7 @@ bool DeviceContext::isMotorSerialOpen() const
 
 void DeviceContext::openMotorTcp()
 {
-    if (!isActive()) return;
+    if (!isActive() || isMotorFirmwareUpgrading()) return;
     m_motor->openMotorTcp();
 }
 
@@ -445,75 +565,115 @@ bool DeviceContext::isMotorTcpOpen() const
 // ============================================================================
 // 雨刷电机控制
 // ============================================================================
+bool DeviceContext::isMotorFirmwareUpgrading() const
+{
+    return m_firmwareUpdater && m_firmwareUpdater->isRunning();
+}
+
+void DeviceContext::upgradeMotorFirmware(const QString& ip, quint16 port, const QByteArray& package)
+{
+    if (isMotorFirmwareUpgrading()) return;
+    QString error;
+    if (!isActive()) {
+        emit motorFirmwareFinished(false, tr("设备已停止，无法升级。"));
+        return;
+    }
+    if (!MotorFirmwareUpdater::validatePackage(package, &error)) {
+        emit motorFirmwareFinished(false, error);
+        return;
+    }
+    if (!m_firmwareUpdater) {
+        m_firmwareUpdater = new MotorFirmwareUpdater(this);
+        connect(m_firmwareUpdater, &MotorFirmwareUpdater::progressChanged,
+                this, &DeviceContext::motorFirmwareProgress);
+        connect(m_firmwareUpdater, &MotorFirmwareUpdater::finished, this,
+                [this](bool success, const QString& message) {
+            if (m_restoreMotorTcpAfterUpgrade) {
+                m_restoreMotorTcpAfterUpgrade = false;
+                // 留出设备提交并重启的时间，再恢复升级前的控制连接。
+                QTimer::singleShot(3000, this, [this] {
+                    if (isActive() && !isMotorFirmwareUpgrading() && !isMotorTcpOpen())
+                        openMotorTcp();
+                });
+            }
+            emit motorFirmwareFinished(success, message);
+        });
+    }
+    // OTA 使用独立连接，释放日常电机连接以兼容有限的设备 socket 数量。
+    m_restoreMotorTcpAfterUpgrade = m_motor->isMotorTcpOpen();
+    m_motor->closeMotorTcp();
+    m_firmwareUpdater->start(ip, port, package);
+}
+
 void DeviceContext::motorStart()
 {
-    if (!isActive()) return;
+    if (!isActive() || isMotorFirmwareUpgrading()) return;
     m_motor->motorStart();
 }
 
 void DeviceContext::motorStop()
 {
-    if (!isActive()) return;
+    if (!isActive() || isMotorFirmwareUpgrading()) return;
     m_motor->motorStop();
 }
 
 void DeviceContext::motorWiperStop()
 {
-    if (!isActive()) return;
+    if (!isActive() || isMotorFirmwareUpgrading()) return;
     m_motor->motorWiperStop();
 }
 
 void DeviceContext::motorReturnZero()
 {
-    if (!isActive()) return;
+    if (!isActive() || isMotorFirmwareUpgrading()) return;
     m_motor->motorReturnZero();
 }
 
 void DeviceContext::motorJogLeft()
 {
-    if (!isActive()) return;
+    if (!isActive() || isMotorFirmwareUpgrading()) return;
     m_motor->motorJogLeft();
 }
 
 void DeviceContext::motorJogRight()
 {
-    if (!isActive()) return;
+    if (!isActive() || isMotorFirmwareUpgrading()) return;
     m_motor->motorJogRight();
 }
 
 void DeviceContext::motorZeroCalib()
 {
-    if (!isActive()) return;
+    if (!isActive() || isMotorFirmwareUpgrading()) return;
     m_motor->motorZeroCalib();
 }
 
 void DeviceContext::motorCheckMode()
 {
-    if (!isActive()) return;
+    if (!isActive() || isMotorFirmwareUpgrading()) return;
     m_motor->motorCheckMode();
 }
 
 void DeviceContext::motorReadCurrent()
 {
-    if (!isActive()) return;
+    if (!isActive() || isMotorFirmwareUpgrading()) return;
     m_motor->motorReadCurrent();
 }
 
 void DeviceContext::motorToggleMode()
 {
-    if (!isActive()) return;
+    if (!isActive() || isMotorFirmwareUpgrading()) return;
     m_motor->motorToggleMode();
 }
 
 void DeviceContext::motorToggleSilentMode()
 {
-    if (!isActive()) return;
+    if (!isActive() || isMotorFirmwareUpgrading()) return;
     m_motor->motorToggleSilentMode();
 }
 
 void DeviceContext::motorSetCurrent(int run, int hold, int delay)
 {
-    if (!isActive()) return;
+    if (!isActive() || isMotorFirmwareUpgrading()) return;
     m_motor->motorSetCurrent(run, hold, delay);
 }
 
@@ -522,7 +682,7 @@ void DeviceContext::motorSetCurrent(int run, int hold, int delay)
 // ============================================================================
 void DeviceContext::startPtzForwarder()
 {
-    if (!isActive()) return;
+    if (!isActive() || m_devCfg.usesM2508()) return;
     if (m_devCfg.serialServerEnabled && m_devCfg.turntableIpEnabled) {
         m_ptz->setOffsets(m_devCfg.ptzPanOffset, m_devCfg.ptzTiltOffset);
         m_ptz->start(m_devCfg.serialIp, m_devCfg.serialPort, m_devCfg.mockServerPort);
@@ -588,6 +748,9 @@ void DeviceContext::setupTimers()
 
     connect(m_tcp, &TJsonClient::deviceDisconnected, this, [this]() {
         if (!isActive()) return;
+        m_m2508SyncAttempt.clear();
+        ++m_m2508SyncRevision;
+        m_state->hasTofuParams = false;
         m_sysParamTimer->stop();
         m_aiCleanupTimer->stop();
         EventBus::instance().postDeviceDisconnected(m_deviceId, m_sessionGeneration);

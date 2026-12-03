@@ -1,6 +1,7 @@
 <RCC>
     <qresource prefix="/">
         <file>style.qss</file>
+        <file>qss/stop.svg</file>
         <file>map.html</file>
         <file>leaflet.css</file>
         <file>leaflet.js</file>

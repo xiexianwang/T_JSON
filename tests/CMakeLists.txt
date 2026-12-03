@@ -70,6 +70,13 @@ tjson_add_test(test_stm32tcptransport
 )
 target_link_libraries(test_stm32tcptransport PRIVATE Qt::Network)
 
+tjson_add_test(test_motorfirmwareupdater
+    SOURCES
+        test_motorfirmwareupdater.cpp
+        ../src/infrastructure/MotorFirmwareUpdater.cpp
+)
+target_link_libraries(test_motorfirmwareupdater PRIVATE Qt::Network)
+
 # ---- 8. 设备会话选择与 generation：纯逻辑 ----
 tjson_add_test(test_devicesessionstate
     SOURCES
@@ -102,3 +109,15 @@ tjson_add_test(test_aitargettype
     SOURCES
         test_aitargettype.cpp
 )
+
+tjson_add_test(test_rainsensorcalibration
+    SOURCES test_rainsensorcalibration.cpp ../src/ui/views/rainsensorcalibrationdialog.cpp
+)
+target_link_libraries(test_rainsensorcalibration PRIVATE Qt::Widgets Qt::Network)
+
+tjson_add_test(test_m2508turntable
+    SOURCES test_m2508turntable.cpp ../src/infrastructure/M2508Turntable.cpp
+            ../src/infrastructure/M2508Channel.cpp
+            ../src/infrastructure/ptzforwarder.cpp
+)
+target_link_libraries(test_m2508turntable PRIVATE Qt::Network)

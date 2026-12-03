@@ -1,6 +1,8 @@
 #include "devicepropertiesdialog.h"
+#include "rainsensorcalibrationdialog.h"
 #include "wheelredirectfilter.h"
 #include "service/DeviceContext.h"
+#include "infrastructure/M2508Turntable.h"
 #include <QVBoxLayout>
 #include <QHBoxLayout>
 #include <QGridLayout>
@@ -21,6 +23,31 @@
 #include <QLabel>
 #include <QScrollArea>
 #include <QSerialPortInfo>
+#include <QFileDialog>
+#include <QFile>
+#include <QFileInfo>
+#include <QHostAddress>
+#include <QNetworkInterface>
+#include <QProgressDialog>
+#include <QPointer>
+
+namespace {
+// 协议无取消指令；升级过程中禁止 Esc/关闭进度窗口中断传输。
+class FirmwareProgressDialog : public QProgressDialog {
+public:
+    explicit FirmwareProgressDialog(QWidget* parent) : QProgressDialog(parent) {
+        setCancelButton(nullptr);
+        setWindowFlag(Qt::WindowCloseButtonHint, false);
+        setWindowModality(Qt::ApplicationModal);
+        setMinimumDuration(0);
+        setAutoClose(false);
+        setAutoReset(false);
+        setRange(0, 100);
+        setWindowTitle(QStringLiteral("电机固件升级"));
+    }
+    void reject() override {}
+};
+}
 
 DevicePropertiesDialog::DevicePropertiesDialog(const QString& deviceIp, DeviceConfig* cfg,
                                                DeviceContext* ctx, QWidget* parent)
@@ -56,7 +83,7 @@ void DevicePropertiesDialog::fillTofuFields(const DeviceState::TofuParams& p)
     m_spinTofu6ExpectedSize->setValue(p.expectedSize6);
     m_spinTofu6ZeroOffsetX->setValue(p.zeroOffsetX6);
     m_spinTofu6ZeroOffsetY->setValue(p.zeroOffsetY6);
-    if (!p.ptzSerialServerAddr.isEmpty()) m_editPtzSerialIp->setText(p.ptzSerialServerAddr);
+    m_editPtzSerialIp->setText(p.ptzSerialServerAddr);
     if (!p.tofu6Ip.isEmpty()) m_editTofu6Ip->setText(p.tofu6Ip);
 }
 
@@ -122,17 +149,75 @@ void DevicePropertiesDialog::setupUi()
     m_spinMotorTcpPort->setRange(1, 65535);
     motorLayout->addRow(QStringLiteral("TCP 端口:"), m_spinMotorTcpPort);
 
+    m_buttonMotorFirmware = new QPushButton(QStringLiteral("电机固件升级…"));
+    m_buttonMotorFirmware->setObjectName(QStringLiteral("buttonMotorFirmwareUpgrade"));
+    m_buttonMotorFirmware->setToolTip(QStringLiteral("通过电机 TCP 地址上传 ota_pack.py 生成的升级包"));
+    motorLayout->addRow(m_buttonMotorFirmware);
+    connect(m_buttonMotorFirmware, &QPushButton::clicked,
+            this, &DevicePropertiesDialog::onUpgradeMotorFirmware);
+
+    auto* rainCalibration = new QPushButton(QStringLiteral("雨量传感器校准…"));
+    rainCalibration->setObjectName(QStringLiteral("buttonRainSensorCalibration"));
+    motorLayout->addRow(rainCalibration);
+    connect(rainCalibration, &QPushButton::clicked, this, [this] {
+        if (m_ctx && m_ctx->isMotorFirmwareUpgrading()) {
+            QMessageBox::warning(this, tr("雨量传感器校准"), tr("电机正在升级，请在升级完成后重试。"));
+            return;
+        }
+        QHostAddress address;
+        const auto ip = m_editMotorTcpIp->text().trimmed();
+        if (!address.setAddress(ip) || address.protocol() != QAbstractSocket::IPv4Protocol
+            || address.isNull() || address.isMulticast() || ip == QStringLiteral("255.255.255.255")) {
+            QMessageBox::warning(this, tr("雨量传感器校准"), tr("请输入有效的电机 TCP IPv4 地址。"));
+            return;
+        }
+        RainSensorCalibrationDialog dialog(ip, quint16(m_spinMotorTcpPort->value()), this);
+        dialog.exec();
+    });
+
     contentLayout->addWidget(motorGroup);
 
     // ── 转台配置 ──
     auto* ptzGroup = new QGroupBox(QStringLiteral("转台配置"));
     auto* ptzLayout = new QFormLayout(ptzGroup);
 
-    m_checkSerialServerEnabled = new QCheckBox(QStringLiteral("启用串口服务器"));
-    ptzLayout->addRow(m_checkSerialServerEnabled);
+    m_comboPtzProtocol = new QComboBox();
+    m_comboPtzProtocol->addItems({"Pelco-D", "LPP", "N-MD", "M2508"});
+    ptzLayout->addRow(tr("协议"), m_comboPtzProtocol);
 
     m_checkTurntableIpEnabled = new QCheckBox(QStringLiteral("启用转台 IP"));
-    ptzLayout->addRow(m_checkTurntableIpEnabled);
+    auto* turntableStatus = new QLabel(tr("未连接"));
+    turntableStatus->setWordWrap(true);
+    ptzLayout->addRow(m_checkTurntableIpEnabled, turntableStatus);
+
+    m_editM2508Host = new QLineEdit;
+    m_spinM2508Port = new QSpinBox;
+    m_spinM2508Port->setRange(1, 65535);
+    ptzLayout->addRow(tr("转台 IP"), m_editM2508Host);
+    ptzLayout->addRow(tr("转台端口"), m_spinM2508Port);
+
+    m_checkSerialServerEnabled = new QCheckBox(QStringLiteral("启用串口服务器"));
+    auto* mockServerStatus = new QLabel(tr("未连接"));
+    mockServerStatus->setWordWrap(true);
+    ptzLayout->addRow(m_checkSerialServerEnabled, mockServerStatus);
+
+    m_comboM2508BindIp = new QComboBox;
+    m_comboM2508BindIp->addItem(tr("自动（优先同网段有线网卡）"), QString());
+    for (const auto& nic : QNetworkInterface::allInterfaces()) {
+        if (!nic.flags().testFlag(QNetworkInterface::IsUp) || nic.flags().testFlag(QNetworkInterface::IsLoopBack))
+            continue;
+        for (const auto& addr : nic.addressEntries()) {
+            if (addr.ip().protocol() != QAbstractSocket::IPv4Protocol) continue;
+            const QString ip = addr.ip().toString();
+            m_comboM2508BindIp->addItem(QStringLiteral("%1 — %2").arg(nic.humanReadableName(), ip), ip);
+        }
+    }
+    ptzLayout->addRow(tr("通信网卡"), m_comboM2508BindIp);
+
+    auto* localIpDisplay = new QLineEdit;
+    localIpDisplay->setReadOnly(true);
+    localIpDisplay->setToolTip(tr("模拟串口服务器和 M2508 通信使用同一个本机 IP。"));
+    ptzLayout->addRow(tr("模拟串口服务器 IP"), localIpDisplay);
 
     m_editSerialIp = new QLineEdit();
     ptzLayout->addRow(QStringLiteral("串口服务器 IP:"), m_editSerialIp);
@@ -144,6 +229,13 @@ void DevicePropertiesDialog::setupUi()
     m_spinMockServerPort = new QSpinBox();
     m_spinMockServerPort->setRange(1, 65535);
     ptzLayout->addRow(QStringLiteral("Mock 端口:"), m_spinMockServerPort);
+    m_spinM2508MockPort = new QSpinBox;
+    m_spinM2508MockPort->setRange(1, 65535);
+    ptzLayout->addRow(tr("模拟串口服务器端口"), m_spinM2508MockPort);
+
+    m_spinPtzAddress = new QSpinBox();
+    m_spinPtzAddress->setRange(1, 255);
+    ptzLayout->addRow(tr("地址"), m_spinPtzAddress);
 
     m_spinPtzPanOffset = new QDoubleSpinBox();
     m_spinPtzPanOffset->setRange(-360.0, 360.0);
@@ -160,29 +252,51 @@ void DevicePropertiesDialog::setupUi()
     m_checkSoftwarePtzCalibration = new QCheckBox(QStringLiteral("软件标定"));
     ptzLayout->addRow(m_checkSoftwarePtzCalibration);
 
-    contentLayout->addWidget(ptzGroup);
-
-    // ── 云台(PTZ)配置 ──
-    auto* ptzProtoGroup = new QGroupBox(QStringLiteral("云台协议配置"));
-    auto* ptzProtoLayout = new QFormLayout(ptzProtoGroup);
-
-    m_comboPtzProtocol = new QComboBox();
-    m_comboPtzProtocol->addItems({"Pelco-D", "LPP", "N-MD"});
-    ptzProtoLayout->addRow(QStringLiteral("协议:"), m_comboPtzProtocol);
-
-    m_spinPtzAddress = new QSpinBox();
-    m_spinPtzAddress->setRange(1, 255);
-    ptzProtoLayout->addRow(QStringLiteral("地址:"), m_spinPtzAddress);
-
     m_spinPanSpeed = new QSpinBox();
     m_spinPanSpeed->setRange(0, 63);
-    ptzProtoLayout->addRow(QStringLiteral("水平速度:"), m_spinPanSpeed);
+    ptzLayout->addRow(QStringLiteral("水平速度:"), m_spinPanSpeed);
 
     m_spinTiltSpeed = new QSpinBox();
     m_spinTiltSpeed->setRange(0, 63);
-    ptzProtoLayout->addRow(QStringLiteral("垂直速度:"), m_spinTiltSpeed);
+    ptzLayout->addRow(QStringLiteral("垂直速度:"), m_spinTiltSpeed);
 
-    contentLayout->addWidget(ptzProtoGroup);
+    const auto updateLocalIp = [this, localIpDisplay] {
+        if (m_comboPtzProtocol->currentText() != QStringLiteral("M2508")) return;
+        const QString bindIp = m_comboM2508BindIp->currentData().toString();
+        const auto ip = bindIp.isEmpty()
+            ? M2508Turntable::localAddressFor(QHostAddress(m_editM2508Host->text().trimmed()),
+                                             static_cast<quint16>(m_spinM2508Port->value()))
+            : QHostAddress(bindIp);
+        localIpDisplay->setText(ip.isNull() ? tr("未检测到") : ip.toString());
+    };
+    connect(m_comboPtzProtocol, &QComboBox::currentTextChanged, this, updateLocalIp);
+    connect(m_editM2508Host, &QLineEdit::textChanged, this, updateLocalIp);
+    connect(m_spinM2508Port, &QSpinBox::valueChanged, this, updateLocalIp);
+    connect(m_comboM2508BindIp, &QComboBox::currentIndexChanged, this, updateLocalIp);
+    const QList<QWidget*> m2508Fields = {m_editM2508Host, m_spinM2508Port, m_comboM2508BindIp, localIpDisplay,
+                                         m_spinM2508MockPort};
+    const QList<QWidget*> legacyFields = {m_editSerialIp, m_spinSerialPort, m_spinMockServerPort, m_spinPanSpeed, m_spinTiltSpeed,
+                                          m_spinPtzPanOffset, m_spinPtzTiltOffset, m_checkSoftwarePtzCalibration};
+    const auto updatePtzFields = [this, ptzLayout, m2508Fields, legacyFields, turntableStatus, mockServerStatus]() {
+        const bool m2508 = m_comboPtzProtocol->currentText() == QStringLiteral("M2508");
+        for (auto* field : m2508Fields) ptzLayout->setRowVisible(field, m2508);
+        for (auto* field : legacyFields) ptzLayout->setRowVisible(field, !m2508);
+        turntableStatus->setVisible(m2508);
+        mockServerStatus->setVisible(m2508);
+        m_checkSerialServerEnabled->setText(m2508 ? tr("启用模拟串口服务器")
+                                                 : tr("启用串口服务器"));
+        qobject_cast<QLabel*>(ptzLayout->labelForField(m_spinPtzAddress))
+            ->setText(m2508 ? tr("Pelco-D 反馈地址") : tr("地址"));
+    };
+    if (m_ctx && m_ctx->deviceConfig().usesM2508()) {
+        turntableStatus->setText(m_ctx->m2508()->status());
+        mockServerStatus->setText(m_ctx->m2508AngleServerStatus());
+        connect(m_ctx->m2508(), &M2508Channel::statusChanged, turntableStatus, &QLabel::setText);
+        connect(m_ctx, &DeviceContext::m2508AngleServerStatusChanged, mockServerStatus, &QLabel::setText);
+    }
+    connect(m_comboPtzProtocol, &QComboBox::currentTextChanged, this, updatePtzFields);
+    updatePtzFields();
+    contentLayout->addWidget(ptzGroup);
 
     // ── 镜头配置 ──
     auto* lensGroup = new QGroupBox(QStringLiteral("镜头配置"));
@@ -238,6 +352,14 @@ void DevicePropertiesDialog::setupUi()
     m_spinIrMinFocal->setRange(1.0, 1000.0);
     m_spinIrMinFocal->setSuffix(QStringLiteral(" mm"));
     camLayout->addRow(QStringLiteral("红外最小焦距:"), m_spinIrMinFocal);
+    m_spinTofu6MinFocalOverride = new QDoubleSpinBox;
+    m_spinTofu6MinFocalOverride->setRange(0.0, 1000.0);
+    m_spinTofu6MinFocalOverride->setDecimals(2);
+    m_spinTofu6MinFocalOverride->setSingleStep(0.1);
+    m_spinTofu6MinFocalOverride->setSuffix(QStringLiteral(" mm"));
+    m_spinTofu6MinFocalOverride->setSpecialValueText(tr("自动"));
+    m_spinTofu6MinFocalOverride->setToolTip(tr("用于上位机计算，自动模式使用设备上报或默认值。"));
+    camLayout->addRow(tr("Tofu6 本地最小焦距"), m_spinTofu6MinFocalOverride);
 
     contentLayout->addWidget(camGroup);
 
@@ -251,6 +373,7 @@ void DevicePropertiesDialog::setupUi()
 
     auto* ipValidator = new QRegularExpressionValidator(
         QRegularExpression(QStringLiteral("^\\d{1,3}(\\.\\d{1,3}){3}$")), this);
+    m_editM2508Host->setValidator(ipValidator);
 
     m_spinTofu7PixSize = new QDoubleSpinBox();
     m_spinTofu7PixSize->setRange(0.1, 50.0);
@@ -291,9 +414,33 @@ void DevicePropertiesDialog::setupUi()
     tofuLayout->addRow(QStringLiteral("Tofu6 零位垂直偏移:"), m_spinTofu6ZeroOffsetY);
 
     m_editPtzSerialIp = new QLineEdit();
-    m_editPtzSerialIp->setPlaceholderText(QStringLiteral("192.168.1.66"));
+    m_editPtzSerialIp->setPlaceholderText(tr("未读到识别板地址"));
     m_editPtzSerialIp->setValidator(ipValidator);
-    tofuLayout->addRow(QStringLiteral("云台串口服务器 IP:"), m_editPtzSerialIp);
+    auto* syncIpButton = new QPushButton(tr("立即同步"));
+    auto* ipRow = new QHBoxLayout;
+    ipRow->addWidget(m_editPtzSerialIp, 1);
+    ipRow->addWidget(syncIpButton);
+    tofuLayout->addRow(QStringLiteral("云台串口服务器 IP:"), ipRow);
+    connect(syncIpButton, &QPushButton::clicked, this, [this] {
+        const QString error = m_ctx ? m_ctx->requestM2508RecognitionIpSync()
+                                    : tr("请先连接识别板的 T-JSON 通道。");
+        if (!error.isEmpty()) QMessageBox::warning(this, tr("同步串口服务器 IP"), error);
+        else QMessageBox::information(this, tr("同步串口服务器 IP"),
+            tr("已发起同步，请查看此栏读回的识别板地址。"));
+    });
+    const auto updateRecognitionIpField = [this, syncIpButton] {
+        const bool automatic = m_comboPtzProtocol->currentText() == QStringLiteral("M2508") &&
+            m_checkTurntableIpEnabled->isChecked() && m_checkSerialServerEnabled->isChecked() &&
+            m_spinM2508MockPort->value() == DeviceConfig::recognitionBoardPort;
+        m_editPtzSerialIp->setReadOnly(automatic);
+        syncIpButton->setVisible(automatic);
+        m_editPtzSerialIp->setToolTip(automatic ? tr("TCP 26 监听成功后自动同步，显示识别板上报的地址。") : QString());
+    };
+    connect(m_comboPtzProtocol, &QComboBox::currentTextChanged, this, updateRecognitionIpField);
+    connect(m_checkTurntableIpEnabled, &QCheckBox::toggled, this, updateRecognitionIpField);
+    connect(m_checkSerialServerEnabled, &QCheckBox::toggled, this, updateRecognitionIpField);
+    connect(m_spinM2508MockPort, &QSpinBox::valueChanged, this, updateRecognitionIpField);
+    updateRecognitionIpField();
 
     m_editTofu6Ip = new QLineEdit();
     m_editTofu6Ip->setPlaceholderText(QStringLiteral("192.168.1.200"));
@@ -359,11 +506,20 @@ void DevicePropertiesDialog::loadFromConfig()
     m_editSerialIp->setText(m_cfg->serialIp);
     m_spinSerialPort->setValue(m_cfg->serialPort);
     m_spinMockServerPort->setValue(m_cfg->mockServerPort);
+    m_spinM2508MockPort->setValue(m_cfg->m2508MockPort);
     m_spinPtzPanOffset->setValue(m_cfg->ptzPanOffset);
     m_spinPtzTiltOffset->setValue(m_cfg->ptzTiltOffset);
     m_checkSoftwarePtzCalibration->setChecked(m_cfg->softwarePtzCalibrationEnabled);
 
     m_comboPtzProtocol->setCurrentText(m_cfg->ptzProtocol);
+    m_editM2508Host->setText(m_cfg->m2508Host);
+    m_spinM2508Port->setValue(m_cfg->m2508Port);
+    int nicIndex = m_comboM2508BindIp->findData(m_cfg->m2508BindIp);
+    if (nicIndex < 0) {
+        m_comboM2508BindIp->addItem(tr("%1（当前不可用）").arg(m_cfg->m2508BindIp), m_cfg->m2508BindIp);
+        nicIndex = m_comboM2508BindIp->count() - 1;
+    }
+    m_comboM2508BindIp->setCurrentIndex(nicIndex);
     m_spinPtzAddress->setValue(m_cfg->ptzAddress);
     m_spinPanSpeed->setValue(m_cfg->panSpeed);
     m_spinTiltSpeed->setValue(m_cfg->tiltSpeed);
@@ -378,6 +534,7 @@ void DevicePropertiesDialog::loadFromConfig()
     m_spinIrPixelSize->setValue(m_cfg->irPixelSize);
     m_editIrResolution->setText(QString("%1x%2").arg(m_cfg->irResX).arg(m_cfg->irResY));
     m_spinIrMinFocal->setValue(m_cfg->irMinFocal);
+    m_spinTofu6MinFocalOverride->setValue(m_cfg->tofu6MinFocalOverride);
 
     // 48M-Tofu7 参数：优先显示设备最近上报值，否则用缺省
     m_comboVisCameraModel->setCurrentText(m_cfg->visCameraModel);
@@ -414,11 +571,15 @@ void DevicePropertiesDialog::saveToConfig()
     m_cfg->serialIp = m_editSerialIp->text();
     m_cfg->serialPort = static_cast<quint16>(m_spinSerialPort->value());
     m_cfg->mockServerPort = static_cast<quint16>(m_spinMockServerPort->value());
+    m_cfg->m2508MockPort = static_cast<quint16>(m_spinM2508MockPort->value());
     m_cfg->ptzPanOffset = m_spinPtzPanOffset->value();
     m_cfg->ptzTiltOffset = m_spinPtzTiltOffset->value();
     m_cfg->softwarePtzCalibrationEnabled = m_checkSoftwarePtzCalibration->isChecked();
 
     m_cfg->ptzProtocol = m_comboPtzProtocol->currentText();
+    m_cfg->m2508Host = m_editM2508Host->text().trimmed();
+    m_cfg->m2508Port = static_cast<quint16>(m_spinM2508Port->value());
+    m_cfg->m2508BindIp = m_comboM2508BindIp->currentData().toString();
     m_cfg->ptzAddress = static_cast<quint8>(m_spinPtzAddress->value());
     m_cfg->panSpeed = static_cast<quint8>(m_spinPanSpeed->value());
     m_cfg->tiltSpeed = static_cast<quint8>(m_spinTiltSpeed->value());
@@ -437,6 +598,7 @@ void DevicePropertiesDialog::saveToConfig()
     setRes(m_editVisResolution->text(), m_cfg->visResX, m_cfg->visResY);
     m_cfg->irPixelSize = m_spinIrPixelSize->value();
     m_cfg->irMinFocal = m_spinIrMinFocal->value();
+    m_cfg->tofu6MinFocalOverride = m_spinTofu6MinFocalOverride->value();
     setRes(m_editIrResolution->text(), m_cfg->irResX, m_cfg->irResY);
 
     auto saveRef = [&](QDoubleSpinBox* s, int ml, int cc) {
@@ -458,6 +620,15 @@ void DevicePropertiesDialog::saveToConfig()
 
 void DevicePropertiesDialog::onAccepted()
 {
+    if (m_comboPtzProtocol->currentText() == QStringLiteral("M2508")) {
+        const QHostAddress address(m_editM2508Host->text().trimmed());
+        if (address.protocol() != QAbstractSocket::IPv4Protocol || address == QHostAddress::AnyIPv4 ||
+            address == QHostAddress::Broadcast || address.isMulticast()) {
+            QMessageBox::warning(this, tr("输入错误"), tr("请输入有效的控制板 IPv4 地址。"));
+            m_editM2508Host->setFocus();
+            return;
+        }
+    }
     // 提交期复校验：分辨率必须是 "宽x高" 形式（QValidator 允许空中间态）
     for (QLineEdit* le : {m_editVisResolution, m_editIrResolution}) {
         if (!le->hasAcceptableInput()) {
@@ -469,8 +640,21 @@ void DevicePropertiesDialog::onAccepted()
     }
     saveToConfig();
     // 已连接时把 48M-Tofu7 参数下发设备（0x0D）
-    if (m_ctx && m_ctx->isConnected())
-        m_ctx->setTofu7Params(tofuFieldsToParams());
+    if (m_ctx && m_ctx->isConnected()) {
+        auto params = tofuFieldsToParams();
+        if (!m_editPtzSerialIp->isReadOnly()) {
+            m_ctx->setTofu7Params(params);
+        } else if (m_ctx->state()->hasTofuParams) {
+            const auto& oldConfig = m_ctx->deviceConfig();
+            const auto* channel = m_ctx->m2508();
+            const bool sameListener = channel->angleServerPort() == DeviceConfig::recognitionBoardPort &&
+                oldConfig.m2508Host == m_cfg->m2508Host && oldConfig.m2508Port == m_cfg->m2508Port &&
+                oldConfig.m2508BindIp == m_cfg->m2508BindIp;
+            params.ptzSerialServerAddr = sameListener ? channel->angleServerIp()
+                                                     : m_ctx->state()->tofuParams.ptzSerialServerAddr;
+            m_ctx->setTofu7Params(params);
+        }
+    }
     accept();
 }
 
@@ -484,4 +668,67 @@ void DevicePropertiesDialog::updateProtocolControls()
     m_comboMotorCommandChannel->setEnabled(isModbus);
     m_editMotorTcpIp->setEnabled(isTcp);
     m_spinMotorTcpPort->setEnabled(isTcp);
+    findChild<QPushButton*>(QStringLiteral("buttonRainSensorCalibration"))->setEnabled(isTcp);
+    m_buttonMotorFirmware->setEnabled(isTcp && m_ctx && m_ctx->isActive()
+                                      && !m_ctx->isMotorFirmwareUpgrading());
+}
+
+void DevicePropertiesDialog::onUpgradeMotorFirmware()
+{
+    QPointer<DeviceContext> context = m_ctx;
+    if (!context || !context->isActive() || context->isMotorFirmwareUpgrading()) return;
+    const QString ip = m_editMotorTcpIp->text().trimmed();
+    QHostAddress address;
+    if (!address.setAddress(ip) || address.protocol() != QAbstractSocket::IPv4Protocol
+        || address.isNull() || address.isMulticast() || ip == QStringLiteral("255.255.255.255")) {
+        QMessageBox::warning(this, tr("电机固件升级"), tr("请输入有效的电机 TCP IPv4 地址。"));
+        return;
+    }
+    const quint16 port = quint16(m_spinMotorTcpPort->value());
+    const QString path = QFileDialog::getOpenFileName(this, tr("选择电机固件升级包"), {},
+                                                     tr("固件升级包 (*.bin)"));
+    if (path.isEmpty() || !context) return;
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly) || file.size() <= 32 || file.size() > 65568) {
+        QMessageBox::warning(this, tr("电机固件升级"),
+                             tr("无法读取升级包或文件大小不正确。请选择包含 32 字节文件头的 OTA 升级包。"));
+        return;
+    }
+    const QByteArray package = file.readAll();
+    if (QMessageBox::question(this, tr("确认电机固件升级"),
+            tr("将向电机 %1:%2 上传 %3。\n升级期间电机会停止，成功后自动重启。请保持供电和网络连接。\n是否开始升级？")
+                .arg(ip).arg(port).arg(QFileInfo(path).fileName()),
+            QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes || !context)
+        return;
+
+    FirmwareProgressDialog progress(this);
+    bool success = false;
+    QString result;
+    const auto progressConnection = connect(context, &DeviceContext::motorFirmwareProgress, &progress,
+        [&progress](int percent, const QString& message) {
+            progress.setLabelText(message);
+            progress.setValue(percent);
+        });
+    const auto finishConnection = connect(context, &DeviceContext::motorFirmwareFinished, &progress,
+        [&](bool ok, const QString& message) {
+            success = ok;
+            result = message;
+            progress.done(QDialog::Accepted);
+        });
+    const auto destroyConnection = connect(context, &QObject::destroyed, &progress, [&] {
+        m_ctx = nullptr;
+        result = tr("设备已移除，升级连接已关闭。");
+        progress.done(QDialog::Rejected);
+    });
+    // 先进入弹窗事件循环，再启动，确保本地校验失败也能正常关闭进度窗口。
+    QTimer::singleShot(0, &progress, [context, ip, port, package] {
+        if (context) context->upgradeMotorFirmware(ip, port, package);
+    });
+    progress.exec();
+    disconnect(progressConnection);
+    disconnect(finishConnection);
+    disconnect(destroyConnection);
+    updateProtocolControls();
+    if (success) QMessageBox::information(this, tr("电机固件升级"), result);
+    else QMessageBox::warning(this, tr("电机固件升级"), result);
 }

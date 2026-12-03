@@ -20,6 +20,8 @@
 #include "ui/views/MainWindowLayoutService.h"
 #include "ui/views/MainWindowSystemService.h"
 #include "ui/views/MainWindowControlService.h"
+#include "ui/views/M2508Controls.h"
+#include "ui/views/PtzDirectionWheel.h"
 #include "ui/views/devicepropertiesdialog.h"
 #include "ui/views/wheelredirectfilter.h"
 #include <QMessageBox>
@@ -36,6 +38,7 @@
 #include <QToolButton>
 #include <QVBoxLayout>
 #include <QHBoxLayout>
+#include <QStackedWidget>
 #include <QCheckBox>
 #include <QIntValidator>
 #include <QDoubleValidator>
@@ -56,10 +59,71 @@ MainWindow::MainWindow(QWidget *parent)
     , m_presenter(new MainPresenter(this, m_cfg, this))           // RTSP 视频拉流线程
 {
     ui->setupUi(this);
+    m_m2508Controls = new M2508Controls(ui->groupPTZ);
+    auto* ptzRow = new QWidget(ui->groupPTZ);
+    auto* jogRow = new QHBoxLayout(ptzRow);
+    jogRow->setContentsMargins(0, 0, 0, 0);
+    jogRow->setSpacing(8);
+    jogRow->addStretch();
+    m_ptzDirectionWheel = new PtzDirectionWheel(ptzRow);
+    jogRow->addWidget(m_ptzDirectionWheel, 0, Qt::AlignVCenter);
+    m_ptzSettings = new QStackedWidget(ptzRow);
+    m_ptzSettings->setMaximumWidth(108);
+    ui->verticalLayout_ptz->removeWidget(ui->widgetLegacyPtzSettings);
+    m_ptzSettings->addWidget(ui->widgetLegacyPtzSettings);
+    m_ptzSettings->addWidget(m_m2508Controls->jogSettings());
+    jogRow->addWidget(m_ptzSettings, 0, Qt::AlignVCenter);
+    jogRow->addStretch();
+    ui->verticalLayout_ptz->insertWidget(0, ptzRow);
+    connect(m_ptzDirectionWheel, &PtzDirectionWheel::directionPressed, this, [this](int direction) {
+        if (!m_presenter->requirePtzReady()) return;
+        m_wheelMotionDevice = DeviceManager::instance().getDevice(m_presenter->currentDeviceId());
+        if (m_wheelMotionDevice) m_wheelMotionDevice->ptzMove(static_cast<PtzDir>(direction));
+    });
+    connect(m_ptzDirectionWheel, &PtzDirectionWheel::directionReleased, this, [this] {
+        if (m_wheelMotionDevice &&
+            (m_wheelMotionDevice->deviceConfig().usesM2508() || m_wheelMotionDevice->isConnected()))
+            m_wheelMotionDevice->ptzStop();
+        m_wheelMotionDevice.clear();
+    });
+    connect(m_ptzDirectionWheel, &PtzDirectionWheel::stopRequested, this, [this] {
+        auto* device = DeviceManager::instance().getDevice(m_presenter->currentDeviceId());
+        if (!device || !m_presenter->requirePtzReady()) return;
+        if (device->deviceConfig().usesM2508())
+            device->m2508()->send(&M2508Turntable::stop);
+        else
+            device->ptzStop();
+    });
+    ui->verticalLayout_ptz->insertWidget(ui->verticalLayout_ptz->indexOf(ui->btnPanZeroCalib), m_m2508Controls);
+    ui->statM2508Connection->setText(tr("未连接"));
+    const auto updateStatusFields = [this](const M2508Controls::DisplayFeedback& feedback) {
+        const auto update = [](QLineEdit* edit, const QString& value) {
+            if (edit->text() != value) edit->setText(value);
+        };
+        update(ui->statPanAngle, feedback.pan);
+        update(ui->statTiltAngle, feedback.tilt);
+        update(ui->statM2508PanSpeed, feedback.panSpeed);
+        update(ui->statM2508TiltSpeed, feedback.tiltSpeed);
+        update(ui->statM2508PanFaults, feedback.panFaults);
+        update(ui->statM2508TiltFaults, feedback.tiltFaults);
+        update(ui->statM2508Mode, feedback.mode);
+        ui->statM2508PanFaults->setToolTip(feedback.panFaults);
+        ui->statM2508TiltFaults->setToolTip(feedback.tiltFaults);
+    };
+    connect(m_m2508Controls, &M2508Controls::feedbackDisplayed, this, updateStatusFields);
+    connect(m_m2508Controls, &M2508Controls::feedbackStatusChanged, this,
+            [this, updateStatusFields](const QString& status) {
+        ui->statM2508Connection->setText(status);
+        ui->statM2508Connection->setToolTip(status);
+        updateStatusFields({});
+    });
 
     setWindowIcon(QIcon(QStringLiteral(":/qss/logo.ico")));
 
     setupUiStyles();
+    // QScrollArea 默认会填充视口及内容区，关闭后沿用仪表区底色。
+    ui->scrollPtzStatus->viewport()->setAutoFillBackground(false);
+    ui->ptzStatusBody->setAutoFillBackground(false);
     setupInputValidators();
 
     // Replace old single videoWidget with VideoGridWidget
@@ -132,6 +196,7 @@ MainWindow::MainWindow(QWidget *parent)
         m_deviceTree->setConfigForId(deviceId, cfg);
         if (ctx) {
             ctx->setDeviceConfig(cfg);
+            if (deviceId == m_presenter->currentDeviceId()) ctx->updateM2508Channel();
             // 已连接时重新初始化电机/转台通道
             if (ctx->isConnected()) {
                 m_presenter->applyMotorChannelForDevice(deviceId);
@@ -140,6 +205,7 @@ MainWindow::MainWindow(QWidget *parent)
         }
         // 协议可能已改变：按新协议刷新电机按钮/电流项（保持电流/延迟仅 STM32 可用）
         m_controlService->updateMotorButtons();
+        refreshM2508Controls();
     });
 
     ui->titleBar->installEventFilter(this);
@@ -282,14 +348,6 @@ MainWindow::MainWindow(QWidget *parent)
     //============================================================================
     m_controlService = new MainWindowControlService(this);
     MainWindowControlService::ControlWidgets cw;
-    cw.ptzUp = ui->btnPtzUp;
-    cw.ptzDown = ui->btnPtzDown;
-    cw.ptzLeft = ui->btnPtzLeft;
-    cw.ptzRight = ui->btnPtzRight;
-    cw.ptzTopLeft = ui->btnPtzTopLeft;
-    cw.ptzTopRight = ui->btnPtzTopRight;
-    cw.ptzBottomLeft = ui->btnPtzBottomLeft;
-    cw.ptzBottomRight = ui->btnPtzBottomRight;
     cw.sliderSpeed = ui->sliderSpeed;
     cw.spinSpeed = ui->spinSpeed;
     cw.zoomIn = ui->btnZoomIn;
@@ -321,6 +379,7 @@ MainWindow::MainWindow(QWidget *parent)
     cw.editMotorHoldCurrent = ui->editMotorHoldCurrent;
     cw.editMotorHoldDelay = ui->editMotorHoldDelay;
     cw.statusbar = ui->statusbar;
+    cw.comboWorkMode = ui->comboWorkMode;
     m_controlService->setup(cw, m_cfg, m_presenter,
         [this]() { return requireConnected(); },
         [this]() { return requireMotorReady(); });
@@ -348,6 +407,7 @@ MainWindow::MainWindow(QWidget *parent)
         m_deviceTree->setCurrentDevice(deviceId);
         m_controlService->updateMotorButtons();
         m_videoGrid->setActiveDevice(deviceId);
+        refreshM2508Controls();
     });
 
     auto* trayIcon = new QSystemTrayIcon(this);
@@ -677,7 +737,7 @@ void MainWindow::setupInputValidators()
 
     // 雨刷电流：运行电流范围随协议动态调整（见 updateMotorButtons），此处先给默认 0-2000
     ui->editWiperRunCurrent->setValidator(new QIntValidator(0, 2000, ui->editWiperRunCurrent));
-    ui->editWiperHoldCurrent->setValidator(new QIntValidator(1, 31, ui->editWiperHoldCurrent));
+    ui->editWiperHoldCurrent->setValidator(new QIntValidator(0, 31, ui->editWiperHoldCurrent));
     ui->editWiperHoldDelay->setValidator(new QIntValidator(0, 15, ui->editWiperHoldDelay));
 }
 
@@ -768,6 +828,7 @@ void MainWindow::onVideoSelection(const QString& deviceId, int cx, int cy, int p
 //============================================================================
 void MainWindow::onDeviceConnected(const QString& deviceId)
 {
+    if (deviceId == m_presenter->currentDeviceId()) refreshM2508Controls();
     m_deviceTree->setDeviceConnected(deviceId, true);
     ui->statusbar->showMessage(QString::fromUtf8("已连接到设备"), 3000);
 }
@@ -777,6 +838,7 @@ void MainWindow::onDeviceConnected(const QString& deviceId)
 //============================================================================
 void MainWindow::onDeviceDisconnected(const QString& deviceId)
 {
+    if (deviceId == m_presenter->currentDeviceId()) refreshM2508Controls();
     m_deviceTree->setDeviceConnected(deviceId, false);
     // 视窗显示 RTSP 连接状态（设备断开即视频断开）
     // 状态提示仅经状态栏，不在视频画面上叠加文字
@@ -818,6 +880,26 @@ void MainWindow::on_comboWorkMode_currentIndexChanged(int index)
 void MainWindow::on_btnPtzMoveTo_clicked()
 {
     m_presenter->on_btnPtzMoveTo_clicked();
+}
+
+void MainWindow::refreshM2508Controls()
+{
+    auto* device = DeviceManager::instance().getDevice(m_presenter->currentDeviceId());
+    const bool m2508 = device && device->deviceConfig().usesM2508();
+    m_m2508Controls->setDevice(device);
+    m_ptzDirectionWheel->setDiagonalEnabled(!m2508);
+    m_ptzSettings->setCurrentWidget(m2508 ? m_m2508Controls->jogSettings() : ui->widgetLegacyPtzSettings);
+    if (!m2508) {
+        ui->statM2508Connection->setText(device && device->isConnected() ? tr("已连接") : tr("未连接"));
+        ui->statM2508Connection->setToolTip({});
+        for (auto* field : {ui->statM2508PanSpeed, ui->statM2508TiltSpeed, ui->statM2508PanFaults,
+                            ui->statM2508TiltFaults, ui->statM2508Mode}) {
+            field->clear();
+            field->setToolTip({});
+        }
+    }
+    ui->btnPanZeroCalib->setVisible(!m2508);
+    ui->groupPreset->setVisible(!m2508);
 }
 
 

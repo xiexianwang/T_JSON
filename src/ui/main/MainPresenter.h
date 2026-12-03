@@ -40,6 +40,8 @@ public:
     void disconnectDevice();
     void ptzMove(int direction);
     void ptzStop();
+    bool isPtzReady() const;
+    bool requirePtzReady();
 
     // --- 镜头控制（op: 0=ZoomIn, 1=ZoomOut, 2=FocusIn, 3=FocusOut） ---
     void lensMove(int op);
@@ -80,6 +82,8 @@ public:
     void readMotorCurrent();   // 读实际电流（MODBUS-RTU 寄存器 0x000D）
 
     // --- 预置位与复位 ---
+    void callPresetDirect(int preset);
+    void setLight(bool enable);
     void on_btnCallPreset_clicked();
     void on_btnSetPreset_clicked();
     void on_btnDelPreset_clicked();

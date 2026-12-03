@@ -117,6 +117,16 @@ public:
     static QByteArray buildWiperOff(quint8 address) {
         return build(address, 0x00, 0x0B, 0x00, 0x01);
     }
+
+    // 补光开（Aux1 开）
+    static QByteArray buildLightOn(quint8 address) {
+        return build(address, 0x00, 0x09, 0x00, 0x02);
+    }
+
+    // 补光关（Aux1 关）
+    static QByteArray buildLightOff(quint8 address) {
+        return build(address, 0x00, 0x0B, 0x00, 0x02);
+    }
 };
 
 #endif // PELCODPROTOCOL_H

@@ -286,6 +286,14 @@ void DeviceController::delPreset(int preset)
 // 设置目标跟踪框
 void DeviceController::setBoxTrack(int centerX, int centerY, int width, int height)
 {
+    // 安全边界防护，限制坐标与宽高在画面内，防止板端算法内存越界死机
+    width = qBound(16, width, 1920);
+    height = qBound(16, height, 1080);
+    int halfW = width / 2;
+    int halfH = height / 2;
+    centerX = qBound(halfW, centerX, 1920 - halfW);
+    centerY = qBound(halfH, centerY, 1080 - halfH);
+
     QJsonObject cmd;
     cmd["ControlType"] = "SetWorkMode";
     cmd["SetWorkMode"] = 4;                 // 工作模式 4 对应框选跟踪
@@ -296,6 +304,7 @@ void DeviceController::setBoxTrack(int centerX, int centerY, int width, int heig
 
     QJsonObject p2;
     p2["Center"] = center;                  // 中心点
+    p2["Distance"] = qMax(halfW, halfH);    // 兼容波门/点选跟踪解析，防止板端 cJSON 缺失 Distance 空指针
     p2["DistanceX"] = width;                // 跟踪框水平宽度
     p2["DistanceY"] = height;               // 跟踪框垂直高度
 
@@ -353,6 +362,15 @@ void DeviceController::setWiper(bool enable)
 {
     if (enable) motorStart();
     else motorStop();
+}
+
+// 补光开关：Pelco-D 命令 Aux1 (Cmd2=0x09/0x0B, Data2=0x02)
+void DeviceController::setLight(bool enable)
+{
+    quint8 addr = m_devCfg->ptzAddress;
+    QByteArray pkt = enable ? PelcoDProtocol::buildLightOn(addr)
+                            : PelcoDProtocol::buildLightOff(addr);
+    sendTransparentData("PELCO_D", pkt);
 }
 
 // 位置归零（重置 PTZ 到初始位置）

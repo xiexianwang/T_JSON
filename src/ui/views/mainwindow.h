@@ -12,6 +12,7 @@
 #include <QDialog>
 #include <QSystemTrayIcon>
 #include <QMenu>
+#include <QPointer>
 #include "infrastructure/configmanager.h"
 #include "ui/main/MainPresenter.h"
 #include "ui/main/IMainView.h"
@@ -30,6 +31,10 @@ class MainWindowDialogService;
 class MainWindowLayoutService;
 class MainWindowSystemService;
 class MainWindowControlService;
+class M2508Controls;
+class PtzDirectionWheel;
+class QStackedWidget;
+class DeviceContext;
 
 QT_BEGIN_NAMESPACE
 namespace Ui {
@@ -199,6 +204,11 @@ private:             // UI 设计器生成的界面对象
     MainWindowLayoutService *m_layoutService = nullptr;
     MainWindowSystemService *m_systemService = nullptr;
     MainWindowControlService *m_controlService = nullptr;
+    M2508Controls* m_m2508Controls = nullptr;
+    PtzDirectionWheel* m_ptzDirectionWheel = nullptr;
+    QStackedWidget* m_ptzSettings = nullptr;
+    QPointer<DeviceContext> m_wheelMotionDevice;
+    void refreshM2508Controls();
 
     // ── 私有工具方法 ──
     void setupUiStyles();                           // 加载并应用 QSS 样式表

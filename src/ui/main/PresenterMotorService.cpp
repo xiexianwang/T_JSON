@@ -1,4 +1,4 @@
-#include "PresenterMotorService.h"
+﻿#include "PresenterMotorService.h"
 #include "service/DeviceManager.h"
 #include "service/DeviceContext.h"
 #include "ui/main/IMainView.h"
@@ -130,12 +130,12 @@ void PresenterMotorService::onWiperCurrentSet(const QString& deviceId, int run, 
 {
     if (DeviceContext* ctx = getCtx(deviceId)) {
         // 按协议约束电流参数：
-        //   STM32-TCP-V4.0：run/hold ∈ 1-31，delay ∈ 0-15
+        //   STM32-TCP-V4.0：run/hold ∈ 0-31，delay ∈ 0-15
         //   MODBUS-RTU/Pelco-D：仅运行电流(mA) ≤ 2000，保持/延迟不适用
         const QString proto = ctx->deviceConfig().motorProtocol;
         if (proto == "STM32-TCP-V4.0") {
-            run = qBound(1, run, 31);
-            hold = qBound(1, hold, 31);
+            run = qBound(0, run, 31);
+            hold = qBound(0, hold, 31);
             delay = qBound(0, delay, 15);
         } else {
             run = qBound(0, run, 2000);
@@ -167,4 +167,9 @@ void PresenterMotorService::setPreset(const QString& deviceId, int preset)
 void PresenterMotorService::delPreset(const QString& deviceId, int preset)
 {
     if (DeviceContext* ctx = getCtx(deviceId)) ctx->delPreset(preset);
+}
+
+void PresenterMotorService::setLight(const QString& deviceId, bool enable)
+{
+    if (DeviceContext* ctx = getCtx(deviceId)) ctx->setLight(enable);
 }

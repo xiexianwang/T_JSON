@@ -40,6 +40,7 @@ public:
     void callPreset(const QString& deviceId, int preset);
     void setPreset(const QString& deviceId, int preset);
     void delPreset(const QString& deviceId, int preset);
+    void setLight(const QString& deviceId, bool enable);
 
 private:
     DeviceContext* getCtx(const QString& deviceId) const;

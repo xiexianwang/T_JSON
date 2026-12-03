@@ -1,4 +1,4 @@
-// ============================================================
+﻿// ============================================================
 // 文件: devicecommandservice.cpp
 // 描述: 电机指令服务实现。
 // ============================================================
@@ -57,6 +57,12 @@ DeviceCommandService::DeviceCommandService(ConfigManager* cfg, DeviceConfig* dev
             if (run >= 0 && hold >= 0 && delay >= 0)
                 emit motorCurrentResult(run, hold, delay);
         }
+
+        // 电机上报工作模式/静音模式：mode 0=手动 1=自动；silent 0=SpreadCycle(狂暴) 1=StealthChop(静音)
+        if (obj.contains("mode"))
+            emit motorModeResult(obj["mode"].toInt(-1) == 0);
+        if (obj.contains("silent"))
+            emit motorSilentResult(obj["silent"].toInt(-1) == 1);
 
         if (!obj.contains("status")) return;
         int status = obj["status"].toInt(-1);
@@ -317,8 +323,8 @@ void DeviceCommandService::motorSetCurrent(int run, int hold, int delay)
 {
     // STM32-TCP-V4.0: action=9 SetCurrent (run_current/hold_current/iholddelay)
     if (proto() == "STM32-TCP-V4.0") {
-        run   = qBound(1, run, 31);
-        hold  = qBound(1, hold, 31);
+        run   = qBound(0, run, 31);
+        hold  = qBound(0, hold, 31);
         delay = qBound(0, delay, 15);
         QJsonObject cmd;
         cmd["action"] = 9;

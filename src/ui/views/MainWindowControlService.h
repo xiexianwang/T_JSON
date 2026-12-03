@@ -2,15 +2,18 @@
 #define MAINWINDOWCONTROLSERVICE_H
 
 #include <QObject>
+#include <QSet>
 #include <functional>
 
 class QSlider;
 class QSpinBox;
+class QComboBox;
 class QPushButton;
 class QCheckBox;
 class QLineEdit;
 class QLabel;
 class QStatusBar;
+class QKeyEvent;
 class ConfigManager;
 class MainPresenter;
 class DeviceConfig;
@@ -20,14 +23,6 @@ class MainWindowControlService : public QObject
     Q_OBJECT
 public:
     struct ControlWidgets {
-        QPushButton* ptzUp = nullptr;
-        QPushButton* ptzDown = nullptr;
-        QPushButton* ptzLeft = nullptr;
-        QPushButton* ptzRight = nullptr;
-        QPushButton* ptzTopLeft = nullptr;
-        QPushButton* ptzTopRight = nullptr;
-        QPushButton* ptzBottomLeft = nullptr;
-        QPushButton* ptzBottomRight = nullptr;
         QSlider* sliderSpeed = nullptr;
         QSpinBox* spinSpeed = nullptr;
 
@@ -47,6 +42,8 @@ public:
         QCheckBox* checkAutoZoom = nullptr;
         QCheckBox* checkCaptureUpload = nullptr;
         QCheckBox* checkPosReset = nullptr;
+
+        QComboBox* comboWorkMode = nullptr;
 
         QPushButton* btnWiperStart = nullptr;
         QPushButton* btnWiperStop = nullptr;
@@ -77,9 +74,14 @@ public:
 
     void updateMotorButtons();
 
+protected:
+    bool eventFilter(QObject* watched, QEvent* event) override;
+
 private:
     void refreshStyle(QWidget* w);
     void updateMotorModeLabel();
+    bool handleKeyEvent(QKeyEvent* ke);
+    void updatePtzDirection();
 
     ControlWidgets m_w;
     ConfigManager* m_cfg = nullptr;
@@ -89,6 +91,9 @@ private:
     bool m_motorManual = false;
     bool m_motorSilent = false;
     QString m_motorProtocol;   // 当前设备电机协议（用于按协议启用/禁用电流项）
+
+    QSet<int> m_pressedPtzKeys;
+    QSet<int> m_pressedLensKeys;
 };
 
 #endif // MAINWINDOWCONTROLSERVICE_H

@@ -12,6 +12,7 @@ class QDoubleSpinBox;
 class QCheckBox;
 class QGroupBox;
 class QScrollArea;
+class QPushButton;
 class DeviceContext;
 
 class DevicePropertiesDialog : public QDialog
@@ -24,6 +25,7 @@ public:
 private slots:
     void onAccepted();
     void updateProtocolControls();
+    void onUpgradeMotorFirmware();
 
 private:
     void setupUi();
@@ -45,6 +47,7 @@ private:
     QComboBox* m_comboMotorComPort;
     QLineEdit* m_editMotorTcpIp;
     QSpinBox* m_spinMotorTcpPort;
+    QPushButton* m_buttonMotorFirmware;
 
     // 转台
     QCheckBox* m_checkSerialServerEnabled;
@@ -52,12 +55,16 @@ private:
     QLineEdit* m_editSerialIp;
     QSpinBox* m_spinSerialPort;
     QSpinBox* m_spinMockServerPort;
+    QSpinBox* m_spinM2508MockPort;
     QDoubleSpinBox* m_spinPtzPanOffset;
     QDoubleSpinBox* m_spinPtzTiltOffset;
     QCheckBox* m_checkSoftwarePtzCalibration;
 
     // 云台(PTZ)
     QComboBox* m_comboPtzProtocol;
+    QLineEdit* m_editM2508Host;
+    QComboBox* m_comboM2508BindIp;
+    QSpinBox* m_spinM2508Port;
     QSpinBox* m_spinPtzAddress;
     QSpinBox* m_spinPanSpeed;
     QSpinBox* m_spinTiltSpeed;
@@ -74,6 +81,7 @@ private:
     QDoubleSpinBox* m_spinIrPixelSize;
     QLineEdit* m_editIrResolution;
     QDoubleSpinBox* m_spinIrMinFocal;
+    QDoubleSpinBox* m_spinTofu6MinFocalOverride;
 
     // 48M-Tofu7 参数（设备上报 / 下发）
     QComboBox* m_comboVisCameraModel;

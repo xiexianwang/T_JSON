@@ -1,4 +1,4 @@
-#include "MainWindowControlService.h"
+﻿#include "MainWindowControlService.h"
 #include "../main/MainPresenter.h"
 #include "../../infrastructure/pelcodprotocol.h"
 #include "../../infrastructure/configmanager.h"
@@ -9,11 +9,31 @@
 #include <QPushButton>
 #include <QCheckBox>
 #include <QLineEdit>
+#include <QComboBox>
+#include <QTextEdit>
+#include <QPlainTextEdit>
+#include <QAbstractSpinBox>
+#include <QApplication>
+#include <QKeyEvent>
 #include <QIntValidator>
 #include <QMessageBox>
 #include <QStatusBar>
 #include <QStyle>
 #include <QTimer>
+
+namespace {
+// 电机电流显示文本：
+//   STM32(TMC)：上报值 0-31 为电流档位，按 (level+1)/32*IFS_RMS 换算为 mA
+//   MODBUS：上报值本身即 mA
+QString motorCurrentText(int level, bool tmc)
+{
+    if (!tmc)
+        return QString::number(level) + QStringLiteral(" mA");
+    constexpr double kIfsRms = 1.77;   // A，按驱动板改；不确定就实测校准
+    const double ma = (level + 1) / 32.0 * kIfsRms * 1000.0;
+    return QString::number(qRound(ma)) + QStringLiteral(" mA");
+}
+} // namespace
 
 MainWindowControlService::MainWindowControlService(QObject* parent)
     : QObject(parent)
@@ -31,25 +51,7 @@ void MainWindowControlService::setup(const ControlWidgets& widgets, ConfigManage
     m_requireConnected = requireConnected;
     m_requireMotorReady = requireMotorReady;
 
-    // ── PTZ 八方向按钮 ──
-    auto connectPtzBtn = [&](QPushButton* btn, PtzDir dir) {
-        connect(btn, &QPushButton::pressed, this, [this, dir]() {
-            if (!m_requireConnected()) return;
-            m_presenter->ptzMove(static_cast<int>(dir));
-        });
-        connect(btn, &QPushButton::released, this, [this]() {
-            if (!m_presenter->isDeviceConnected()) return;
-            m_presenter->ptzStop();
-        });
-    };
-    connectPtzBtn(m_w.ptzUp, PtzDir::Up);
-    connectPtzBtn(m_w.ptzDown, PtzDir::Down);
-    connectPtzBtn(m_w.ptzLeft, PtzDir::Left);
-    connectPtzBtn(m_w.ptzRight, PtzDir::Right);
-    connectPtzBtn(m_w.ptzTopLeft, PtzDir::UpLeft);
-    connectPtzBtn(m_w.ptzTopRight, PtzDir::UpRight);
-    connectPtzBtn(m_w.ptzBottomLeft, PtzDir::DownLeft);
-    connectPtzBtn(m_w.ptzBottomRight, PtzDir::DownRight);
+    qApp->installEventFilter(this);
 
     // ── 云台速度控制 ──
     auto currentDevCfg = [this]() -> DeviceConfig* {
@@ -123,11 +125,26 @@ void MainWindowControlService::setup(const ControlWidgets& widgets, ConfigManage
         const auto acceptable = [](QLineEdit* le) {
             return le && le->isEnabled() && le->hasAcceptableInput();
         };
-        if (!acceptable(m_w.editWiperRunCurrent)
-            || (m_motorProtocol == "STM32-TCP-V4.0"
-                && (!acceptable(m_w.editWiperHoldCurrent) || !acceptable(m_w.editWiperHoldDelay)))) {
+        QString inputError;
+        QLineEdit* invalidEdit = nullptr;
+        if (!acceptable(m_w.editWiperRunCurrent)) {
+            invalidEdit = m_w.editWiperRunCurrent;
+            inputError = m_motorProtocol == "STM32-TCP-V4.0"
+                ? QStringLiteral("运行电流请输入 0～31 的整数。")
+                : QStringLiteral("运行电流请输入 0～2000 的整数（mA）。");
+        } else if (m_motorProtocol == "STM32-TCP-V4.0") {
+            if (!acceptable(m_w.editWiperHoldCurrent)) {
+                invalidEdit = m_w.editWiperHoldCurrent;
+                inputError = QStringLiteral("保持电流不能为空，请输入 0～31 的整数。三个参数需填写完整后一起提交。");
+            } else if (!acceptable(m_w.editWiperHoldDelay)) {
+                invalidEdit = m_w.editWiperHoldDelay;
+                inputError = QStringLiteral("保持延迟不能为空，请输入 0～15 的整数。三个参数需填写完整后一起提交。");
+            }
+        }
+        if (!inputError.isEmpty()) {
             QMessageBox::warning(m_w.editWiperRunCurrent->window(), QStringLiteral("输入错误"),
-                                 QStringLiteral("请输入有效的电流参数。"));
+                                 inputError);
+            if (invalidEdit) invalidEdit->setFocus();
             return;
         }
         m_presenter->onWiperCurrentSet();
@@ -162,6 +179,8 @@ void MainWindowControlService::setup(const ControlWidgets& widgets, ConfigManage
         qWarning() << "电机TCP错误:" << msg;
     });
     connect(m_presenter, &MainPresenter::motorSilentChanged, this, [this](bool isSilent) {
+        // 设备每次 motor_ack 都带 silent，仅在真正变化时才更新按钮并提示，避免刷屏
+        if (m_motorSilent == isSilent) return;
         m_w.btnWiperSilent->setText(isSilent ? "狂暴模式" : "静音模式");
         m_motorSilent = isSilent;
         updateMotorModeLabel();
@@ -169,13 +188,18 @@ void MainWindowControlService::setup(const ControlWidgets& widgets, ConfigManage
             ? "电机已切换为：静音模式 (StealthChop)"
             : "电机已切换为：狂暴模式 (SpreadCycle)", 3000);
     });
-    // 仪表盘电机参数：电机上报电流 motor_ack(run/hold/iholddelay) → 只读显示
+    // 仪表盘电机参数：电机上报 motor_ack(run/hold/iholddelay) → 只读显示
+    // STM32(TMC) 上报的是电流档位，换算为 mA 显示；MODBUS 上报的已是 mA。
     connect(m_presenter, &MainPresenter::motorCurrentChanged, this,
             [this](int run, int hold, int delay) {
-        if (m_w.editMotorRunCurrent && run >= 0) m_w.editMotorRunCurrent->setText(QString::number(run));
+        const bool tmc = (m_motorProtocol == "STM32-TCP-V4.0");
+        if (m_w.editMotorRunCurrent && run >= 0)
+            m_w.editMotorRunCurrent->setText(motorCurrentText(run, tmc));
         // hold/delay 为负表示协议不适用（如 MODBUS 仅运行电流），保持原样
-        if (m_w.editMotorHoldCurrent && hold >= 0) m_w.editMotorHoldCurrent->setText(QString::number(hold));
-        if (m_w.editMotorHoldDelay && delay >= 0) m_w.editMotorHoldDelay->setText(QString::number(delay));
+        if (m_w.editMotorHoldCurrent && hold >= 0)
+            m_w.editMotorHoldCurrent->setText(motorCurrentText(hold, tmc));
+        if (m_w.editMotorHoldDelay && delay >= 0)
+            m_w.editMotorHoldDelay->setText(QString::number(delay) + QStringLiteral(" 档"));
     });
 }
 
@@ -204,11 +228,11 @@ void MainWindowControlService::updateMotorButtons()
     if (m_w.editWiperHoldCurrent) m_w.editWiperHoldCurrent->setEnabled(holdSupported);
     if (m_w.editWiperHoldDelay) m_w.editWiperHoldDelay->setEnabled(holdSupported);
     if (m_w.editWiperRunCurrent) {
-        m_w.editWiperRunCurrent->setPlaceholderText(holdSupported ? QStringLiteral("1-31")
+        m_w.editWiperRunCurrent->setPlaceholderText(holdSupported ? QStringLiteral("0-31")
                                                                   : QStringLiteral("0-2000"));
-        // 运行电流范围随协议变化：STM32 → 1-31，其它 → 0-2000
+        // 运行电流范围随协议变化：STM32 → 0-31，其它 → 0-2000
         // 复用已有 validator（避免每次重建泄漏），仅在缺失时新建
-        const int lo = holdSupported ? 1 : 0;
+        const int lo = 0;
         const int hi = holdSupported ? 31 : 2000;
         if (auto* iv = qobject_cast<QIntValidator*>(
                 const_cast<QValidator*>(m_w.editWiperRunCurrent->validator()))) {
@@ -240,4 +264,192 @@ void MainWindowControlService::refreshStyle(QWidget* w)
 {
     w->style()->unpolish(w);
     w->style()->polish(w);
+}
+
+// ============================================================================
+// 键盘快捷键过滤器
+// 依照界面快捷键方案响应云台上下左右、变焦/聚焦、预置位、AI模式、速度与补光
+// ============================================================================
+bool MainWindowControlService::eventFilter(QObject* watched, QEvent* event)
+{
+    if (event->type() == QEvent::KeyPress || event->type() == QEvent::KeyRelease) {
+        auto* ke = static_cast<QKeyEvent*>(event);
+        if (handleKeyEvent(ke)) {
+            return true;
+        }
+    } else if (event->type() == QEvent::WindowDeactivate) {
+        // 窗口失焦时重置按键状态并停止运动，防止失控
+        if (!m_pressedPtzKeys.isEmpty()) {
+            m_pressedPtzKeys.clear();
+            if (m_presenter) m_presenter->ptzStop();
+        }
+        if (!m_pressedLensKeys.isEmpty()) {
+            m_pressedLensKeys.clear();
+            if (m_presenter) m_presenter->lensStop();
+        }
+    }
+    return QObject::eventFilter(watched, event);
+}
+
+bool MainWindowControlService::handleKeyEvent(QKeyEvent* ke)
+{
+    // 活动模态对话框时不拦截快捷键
+    if (QApplication::activeModalWidget()) {
+        return false;
+    }
+
+    // 输入框聚焦时不拦截快捷键，保证正常文本输入
+    QWidget* focusW = QApplication::focusWidget();
+    if (focusW && (focusW->inherits("QLineEdit") ||
+                   focusW->inherits("QTextEdit") ||
+                   focusW->inherits("QPlainTextEdit") ||
+                   focusW->inherits("QAbstractSpinBox"))) {
+        return false;
+    }
+
+    const int key = ke->key();
+    const bool isPress = (ke->type() == QEvent::KeyPress);
+    const bool isRelease = (ke->type() == QEvent::KeyRelease);
+
+    // ── 1. 云台方向控制：W/S/A/D 及 方向键 (W:↑, S:↓, A:←, D:→) ──
+    if (key == Qt::Key_W || key == Qt::Key_S || key == Qt::Key_A || key == Qt::Key_D ||
+        key == Qt::Key_Up || key == Qt::Key_Down || key == Qt::Key_Left || key == Qt::Key_Right) {
+        if (ke->isAutoRepeat()) return true;
+
+        if (isPress) {
+            m_pressedPtzKeys.insert(key);
+        } else if (isRelease) {
+            m_pressedPtzKeys.remove(key);
+        }
+        updatePtzDirection();
+        return true;
+    }
+
+    // ── 2. 镜头变焦控制：Q: 变焦+, E: 变焦- ──
+    if (key == Qt::Key_Q || key == Qt::Key_E) {
+        if (ke->isAutoRepeat()) return true;
+
+        if (isPress) {
+            if (!m_requireConnected()) return true;
+            m_pressedLensKeys.insert(key);
+            m_presenter->lensMove(key == Qt::Key_Q ? 0 : 1);
+        } else if (isRelease) {
+            m_pressedLensKeys.remove(key);
+            if (m_pressedLensKeys.isEmpty()) {
+                m_presenter->lensStop();
+            }
+        }
+        return true;
+    }
+
+    // ── 3. 镜头聚焦控制：F: 聚焦+, G: 聚焦- ──
+    if (key == Qt::Key_F || key == Qt::Key_G) {
+        if (ke->isAutoRepeat()) return true;
+
+        if (isPress) {
+            if (!m_requireConnected()) return true;
+            m_pressedLensKeys.insert(key);
+            m_presenter->lensMove(key == Qt::Key_F ? 2 : 3);
+        } else if (isRelease) {
+            m_pressedLensKeys.remove(key);
+            if (m_pressedLensKeys.isEmpty()) {
+                m_presenter->lensStop();
+            }
+        }
+        return true;
+    }
+
+    // 以下为单次触发操作：仅响应按下且非自动重发
+    if (!isPress || ke->isAutoRepeat()) {
+        return false;
+    }
+
+    // ── 4. 1-4 快捷预置位 (F1 ~ F4) ──
+    if (key >= Qt::Key_F1 && key <= Qt::Key_F4) {
+        int preset = key - Qt::Key_F1 + 1;
+        m_presenter->callPresetDirect(preset);
+        return true;
+    }
+
+    // ── 5. AI 工作模式切换快捷键 ──
+    // U: 关闭AI, Z: 目标识别, X: 自动跟踪, T: 点选跟踪, R: 框选跟踪
+    int targetMode = -1;
+    if (key == Qt::Key_U) targetMode = 0;      // 关闭AI
+    else if (key == Qt::Key_Z) targetMode = 1; // 目标识别
+    else if (key == Qt::Key_X) targetMode = 2; // 自动跟踪
+    else if (key == Qt::Key_T) targetMode = 3; // 点选跟踪
+    else if (key == Qt::Key_R) targetMode = 4; // 框选跟踪
+
+    if (targetMode != -1) {
+        if (m_w.comboWorkMode) {
+            m_w.comboWorkMode->setCurrentIndex(targetMode);
+        }
+        return true;
+    }
+
+    // ── 6. 云台速度微调：C: 速度-, V: 速度+ ──
+    if (key == Qt::Key_C) {
+        if (m_w.spinSpeed) {
+            int val = qMax(m_w.spinSpeed->minimum(), m_w.spinSpeed->value() - 5);
+            m_w.spinSpeed->setValue(val);
+        }
+        return true;
+    }
+    if (key == Qt::Key_V) {
+        if (m_w.spinSpeed) {
+            int val = qMin(m_w.spinSpeed->maximum(), m_w.spinSpeed->value() + 5);
+            m_w.spinSpeed->setValue(val);
+        }
+        return true;
+    }
+
+    // ── 7. 补光控制：J: 补光开, K: 补光关 ──
+    if (key == Qt::Key_J) {
+        m_presenter->setLight(true);
+        return true;
+    }
+    if (key == Qt::Key_K) {
+        m_presenter->setLight(false);
+        return true;
+    }
+
+    return false;
+}
+
+void MainWindowControlService::updatePtzDirection()
+{
+    if (!m_presenter->requirePtzReady()) {
+        m_pressedPtzKeys.clear();
+        return;
+    }
+
+    bool up = m_pressedPtzKeys.contains(Qt::Key_W) || m_pressedPtzKeys.contains(Qt::Key_Up);
+    bool down = m_pressedPtzKeys.contains(Qt::Key_S) || m_pressedPtzKeys.contains(Qt::Key_Down);
+    bool left = m_pressedPtzKeys.contains(Qt::Key_A) || m_pressedPtzKeys.contains(Qt::Key_Left);
+    bool right = m_pressedPtzKeys.contains(Qt::Key_D) || m_pressedPtzKeys.contains(Qt::Key_Right);
+
+    // 抵消冲突按键（如同时按 W 和 S）
+    if (up && down) { up = false; down = false; }
+    if (left && right) { left = false; right = false; }
+
+    // 组合对角线与正向移动
+    if (up && left) {
+        m_presenter->ptzMove(static_cast<int>(PtzDir::UpLeft));
+    } else if (up && right) {
+        m_presenter->ptzMove(static_cast<int>(PtzDir::UpRight));
+    } else if (down && left) {
+        m_presenter->ptzMove(static_cast<int>(PtzDir::DownLeft));
+    } else if (down && right) {
+        m_presenter->ptzMove(static_cast<int>(PtzDir::DownRight));
+    } else if (up) {
+        m_presenter->ptzMove(static_cast<int>(PtzDir::Up));
+    } else if (down) {
+        m_presenter->ptzMove(static_cast<int>(PtzDir::Down));
+    } else if (left) {
+        m_presenter->ptzMove(static_cast<int>(PtzDir::Left));
+    } else if (right) {
+        m_presenter->ptzMove(static_cast<int>(PtzDir::Right));
+    } else {
+        m_presenter->ptzStop();
+    }
 }

@@ -153,6 +153,25 @@ void MainPresenter::ptzStop()
     m_motorService->ptzStop(m_deviceService->currentDeviceId());
 }
 
+bool MainPresenter::isPtzReady() const
+{
+    const auto* ctx = currentDevice();
+    if (!ctx) return false;
+    if (!ctx->deviceConfig().usesM2508()) return ctx->isConnected();
+    return ctx->deviceConfig().turntableIpEnabled && ctx->m2508()->isOpen();
+}
+
+bool MainPresenter::requirePtzReady()
+{
+    if (isPtzReady()) return true;
+    auto* ctx = currentDevice();
+    if (!ctx || !ctx->deviceConfig().usesM2508()) return m_view->requireConnected();
+    const QString reason = ctx->deviceConfig().turntableIpEnabled ? ctx->m2508()->status()
+                                                                 : QStringLiteral("转台 IP 已禁用");
+    m_view->showStatusMessage(QStringLiteral("M2508：%1").arg(reason), 3000);
+    return false;
+}
+
 void MainPresenter::lensMove(int op)
 {
     m_motorService->lensMove(m_deviceService->currentDeviceId(), op);
@@ -209,7 +228,7 @@ void MainPresenter::closeVideoStream()
 
 void MainPresenter::on_btnPtzMoveTo_clicked()
 {
-    if (!m_view->requireConnected()) return;
+    if (!requirePtzReady()) return;
 
     bool panOk = false;
     bool tiltOk = false;
@@ -430,6 +449,9 @@ void MainPresenter::onDeviceSwitched()
     const DeviceSnapshot snapshot = m_stateService->snapshot(deviceId);
     resetDeviceStateCache();
     m_mapService->resetDevice(deviceId);
+    // 切换后按新设备配置打开电机通道（旧设备的通道已由上层 resetForSwitch 关闭）
+    m_motorService->applyMotorChannel(deviceId);
+    if (auto* ctx = currentDevice()) ctx->updateM2508Channel();
     m_updatingFromDevice = true;
     if (snapshot.hasState && snapshot.statePtr) {
         applyStateViewCache(m_stateViewService->updateStatusFromState(deviceId, *snapshot.statePtr,
@@ -464,6 +486,8 @@ void MainPresenter::updateAiInfoFromJson(const QString& deviceId, const QJsonObj
 
 void MainPresenter::onDeviceConnected(const QString& deviceId)
 {
+    // 设备连上后按配置自动打开电机通道（串口/TCP），无需再进设备属性点确定
+    m_motorService->applyMotorChannel(deviceId);
     if (m_view) m_view->onDeviceConnected(deviceId);
 }
 
@@ -580,6 +604,21 @@ void MainPresenter::checkMotorMode()
 void MainPresenter::readMotorCurrent()
 {
     m_motorService->readMotorCurrent(m_deviceService->currentDeviceId());
+}
+
+void MainPresenter::callPresetDirect(int preset)
+{
+    if (auto* ctx = currentDevice(); ctx && ctx->deviceConfig().usesM2508()) return;
+    if (!m_view->requireConnected()) return;
+    m_motorService->callPreset(m_deviceService->currentDeviceId(), preset);
+    m_view->showStatusMessage(QString::fromUtf8("调用预置位 %1").arg(preset), 2000);
+}
+
+void MainPresenter::setLight(bool enable)
+{
+    if (!m_view->requireConnected()) return;
+    m_motorService->setLight(m_deviceService->currentDeviceId(), enable);
+    m_view->showStatusMessage(enable ? QString::fromUtf8("补光开") : QString::fromUtf8("补光关"), 2000);
 }
 
 void MainPresenter::on_btnCallPreset_clicked()

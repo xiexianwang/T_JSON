@@ -79,6 +79,7 @@ public:
     void setCaptureUpload(bool enable);     // 抓拍上传开关
     void posReset(bool enable);             // 位置归零
     void setWiper(bool enable);             // 雨刷开关
+    void setLight(bool enable);             // 补光开关
 
     // ================= 雨刷电机控制（委托 DeviceCommandService） =================
     void motorStart();                      // 启动

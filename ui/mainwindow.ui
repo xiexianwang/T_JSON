@@ -623,114 +623,40 @@
               <number>4</number>
              </property>
              <item>
-              <layout class="QGridLayout" name="gridLayout_8way">
-               <property name="verticalSpacing">
-                <number>2</number>
-               </property>
-               <item row="0" column="0">
-                <widget class="QPushButton" name="btnPtzTopLeft">
-                 <property name="text">
-                  <string>↖</string>
-                 </property>
-                </widget>
-               </item>
-               <item row="0" column="1">
-                <widget class="QPushButton" name="btnPtzUp">
-                 <property name="text">
-                  <string>↑</string>
-                 </property>
-                </widget>
-               </item>
-               <item row="0" column="2">
-                <widget class="QPushButton" name="btnPtzTopRight">
-                 <property name="text">
-                  <string>↗</string>
-                 </property>
-                </widget>
-               </item>
-               <item row="1" column="0">
-                <widget class="QPushButton" name="btnPtzLeft">
-                 <property name="text">
-                  <string>←</string>
-                 </property>
-                </widget>
-               </item>
-               <item row="1" column="1">
-                <widget class="QPushButton" name="btnPtzReset">
-                 <property name="text">
-                  <string>复位</string>
-                 </property>
-                </widget>
-               </item>
-               <item row="1" column="2">
-                <widget class="QPushButton" name="btnPtzRight">
-                 <property name="text">
-                  <string>→</string>
-                 </property>
-                </widget>
-               </item>
-               <item row="2" column="0">
-                <widget class="QPushButton" name="btnPtzBottomLeft">
-                 <property name="text">
-                  <string>↙</string>
-                 </property>
-                </widget>
-               </item>
-               <item row="2" column="1">
-                <widget class="QPushButton" name="btnPtzDown">
-                 <property name="text">
-                  <string>↓</string>
-                 </property>
-                </widget>
-               </item>
-               <item row="2" column="2">
-                <widget class="QPushButton" name="btnPtzBottomRight">
-                 <property name="text">
-                  <string>↘</string>
-                 </property>
-                </widget>
-               </item>
-              </layout>
-             </item>
-             <item>
-              <layout class="QHBoxLayout" name="horizontalLayout_speed">
-               <item>
-                <widget class="QLabel" name="lblSpeed">
-                 <property name="text">
-                  <string>速度:</string>
-                 </property>
-                </widget>
-               </item>
-               <item>
-                <widget class="QSlider" name="sliderSpeed">
-                 <property name="minimum">
-                  <number>1</number>
-                 </property>
-                 <property name="maximum">
-                  <number>63</number>
-                 </property>
-                 <property name="value">
-                  <number>63</number>
-                 </property>
-                 <property name="orientation">
-                  <enum>Qt::Orientation::Horizontal</enum>
-                 </property>
-                </widget>
-               </item>
-               <item>
-                <widget class="QSpinBox" name="spinSpeed">
-                 <property name="minimum">
-                  <number>1</number>
-                 </property>
-                 <property name="maximum">
-                  <number>63</number>
-                 </property>
-                 <property name="value">
-                  <number>63</number>
-                 </property>
-                </widget>
-               </item>
-              </layout>
+              <widget class="QWidget" name="widgetLegacyPtzSettings">
+               <layout class="QVBoxLayout" name="layoutLegacyPtzSettings">
+                <property name="leftMargin"><number>0</number></property>
+                <property name="topMargin"><number>0</number></property>
+                <property name="rightMargin"><number>0</number></property>
+                <property name="bottomMargin"><number>0</number></property>
+                <property name="spacing"><number>5</number></property>
+                <item>
+                 <widget class="QLabel" name="lblSpeed">
+                  <property name="text"><string>速度</string></property>
+                 </widget>
+                </item>
+                <item>
+                 <widget class="QSpinBox" name="spinSpeed">
+                  <property name="minimum"><number>1</number></property>
+                  <property name="maximum"><number>63</number></property>
+                  <property name="value"><number>63</number></property>
+                 </widget>
+                </item>
+                <item>
+                 <widget class="QSlider" name="sliderSpeed">
+                  <property name="minimum"><number>1</number></property>
+                  <property name="maximum"><number>63</number></property>
+                  <property name="value"><number>63</number></property>
+                  <property name="orientation"><enum>Qt::Orientation::Horizontal</enum></property>
+                 </widget>
+                </item>
+                <item>
+                 <widget class="QPushButton" name="btnPtzReset">
+                  <property name="text"><string>复位</string></property>
+                 </widget>
+                </item>
+               </layout>
+              </widget>
              </item>
              <item>
               <layout class="QHBoxLayout" name="horizontalLayout_angleMove">
@@ -823,15 +749,16 @@
                </property>
               </widget>
              </item>
+            </layout>
+           </widget>
+          </item>
+          <item>
+           <widget class="QGroupBox" name="groupWiper">
+            <property name="title"><string>雨刷电机</string></property>
+            <layout class="QVBoxLayout" name="verticalLayout_wiper">
+             <property name="spacing"><number>4</number></property>
              <item>
               <layout class="QGridLayout" name="gridLayout_wiper">
-               <item row="0" column="0" colspan="3">
-                <widget class="QLabel" name="lblWiper">
-                 <property name="text">
-                  <string>雨刷电机:</string>
-                 </property>
-                </widget>
-               </item>
                <item row="1" column="0">
                 <widget class="QPushButton" name="btnWiperStart">
                  <property name="text">
@@ -1252,7 +1179,19 @@
          <property name="title">
           <string>云台状态</string>
          </property>
+         <layout class="QVBoxLayout" name="layoutPtzStatus">
+          <item>
+           <widget class="QScrollArea" name="scrollPtzStatus">
+            <property name="minimumSize"><size><width>222</width><height>0</height></size></property>
+            <property name="frameShape"><enum>QFrame::Shape::NoFrame</enum></property>
+            <property name="widgetResizable"><bool>true</bool></property>
+            <property name="horizontalScrollBarPolicy"><enum>Qt::ScrollBarPolicy::ScrollBarAlwaysOff</enum></property>
+            <widget class="QWidget" name="ptzStatusBody">
          <layout class="QGridLayout" name="gridLayout_statPtz">
+          <property name="leftMargin"><number>0</number></property>
+          <property name="topMargin"><number>0</number></property>
+          <property name="rightMargin"><number>3</number></property>
+          <property name="bottomMargin"><number>0</number></property>
           <property name="spacing">
            <number>2</number>
           </property>
@@ -1373,6 +1312,87 @@
             </property>
            </widget>
           </item>
+          <item row="4" column="0" colspan="4">
+           <widget class="QWidget" name="m2508StatusFields">
+            <layout class="QGridLayout" name="gridM2508StatusFields">
+             <property name="leftMargin"><number>0</number></property>
+             <property name="topMargin"><number>0</number></property>
+             <property name="rightMargin"><number>0</number></property>
+             <property name="bottomMargin"><number>0</number></property>
+             <property name="spacing"><number>2</number></property>
+              <item row="0" column="0">
+               <widget class="QLabel" name="labelM2508Connection">
+                <property name="text"><string>连接状态:</string></property>
+               </widget>
+              </item>
+              <item row="0" column="1">
+               <widget class="QLineEdit" name="statM2508Connection">
+                <property name="readOnly"><bool>true</bool></property>
+                <property name="placeholderText"><string>—</string></property>
+               </widget>
+              </item>
+              <item row="1" column="0">
+               <widget class="QLabel" name="labelM2508PanSpeed">
+                <property name="text"><string>方位速度:</string></property>
+               </widget>
+              </item>
+              <item row="1" column="1">
+               <widget class="QLineEdit" name="statM2508PanSpeed">
+                <property name="readOnly"><bool>true</bool></property>
+                <property name="placeholderText"><string>—</string></property>
+               </widget>
+              </item>
+              <item row="2" column="0">
+               <widget class="QLabel" name="labelM2508TiltSpeed">
+                <property name="text"><string>俯仰速度:</string></property>
+               </widget>
+              </item>
+              <item row="2" column="1">
+               <widget class="QLineEdit" name="statM2508TiltSpeed">
+                <property name="readOnly"><bool>true</bool></property>
+                <property name="placeholderText"><string>—</string></property>
+               </widget>
+              </item>
+              <item row="3" column="0">
+               <widget class="QLabel" name="labelM2508PanFaults">
+                <property name="text"><string>方位故障码:</string></property>
+               </widget>
+              </item>
+              <item row="3" column="1">
+               <widget class="QLineEdit" name="statM2508PanFaults">
+                <property name="readOnly"><bool>true</bool></property>
+                <property name="placeholderText"><string>—</string></property>
+               </widget>
+              </item>
+              <item row="4" column="0">
+               <widget class="QLabel" name="labelM2508TiltFaults">
+                <property name="text"><string>俯仰故障码:</string></property>
+               </widget>
+              </item>
+              <item row="4" column="1">
+               <widget class="QLineEdit" name="statM2508TiltFaults">
+                <property name="readOnly"><bool>true</bool></property>
+                <property name="placeholderText"><string>—</string></property>
+               </widget>
+              </item>
+              <item row="5" column="0">
+               <widget class="QLabel" name="labelM2508Mode">
+                <property name="text"><string>工作模式:</string></property>
+               </widget>
+              </item>
+              <item row="5" column="1">
+               <widget class="QLineEdit" name="statM2508Mode">
+                <property name="readOnly"><bool>true</bool></property>
+                <property name="placeholderText"><string>—</string></property>
+               </widget>
+              </item>
+            </layout>
+           </widget>
+          </item>
+         </layout>
+            </widget>
+           </widget>
+          </item>
          </layout>
         </widget>
        </item>
@@ -1407,7 +1427,7 @@
              </size>
             </property>
             <property name="text">
-             <string>自动/静音</string>
+             <string/>
             </property>
             <property name="alignment">
              <set>Qt::AlignmentFlag::AlignCenter</set>

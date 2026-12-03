@@ -12,8 +12,11 @@
 #include "infrastructure/devicecontroller.h"
 #include "infrastructure/rtspthread.h"
 #include "infrastructure/ptzforwarder.h"
+#include "infrastructure/M2508Channel.h"
 #include "infrastructure/configmanager.h"
 #include <QTimer>
+
+class MotorFirmwareUpdater;
 
 // ============================================================================
 // DeviceContext - 设备运行时上下文 (聚合根)
@@ -79,6 +82,11 @@ public:
     void ptzStop();
     void ptzMoveTo(double pan, double tilt);
     void ptzSetZero();
+    void updateM2508Channel();
+    void closeM2508Channel();
+    M2508Channel* m2508() const { return m_m2508; }
+    QString m2508AngleServerStatus() const { return m_m2508->angleServerStatus(); }
+    void setM2508Jog(bool position, double value);
 
     // ================= 镜头控制 =================
     void lensZoomIn(int target);
@@ -89,6 +97,7 @@ public:
 
     // ================= 48M-Tofu7 参数 =================
     void queryTofu7Params();                        // 查询 48M-Tofu7 参数 (0x0C)
+    QString requestM2508RecognitionIpSync();
     void setTofu7Params(const DeviceState::TofuParams& p);   // 设置 48M-Tofu7 参数 (0x0D)
 
     // ================= 图像参数 / 工作模式 / 算法 / 显示 =================
@@ -103,6 +112,7 @@ public:
     void setAutoZoom(bool enable);
     void setCaptureUpload(bool enable);
     void posReset(bool enable);
+    void setLight(bool enable);
 
     // ================= 框选/点选跟踪 =================
     void setPointTrack(int centerX, int centerY);
@@ -134,6 +144,8 @@ public:
     void motorToggleMode();
     void motorToggleSilentMode();
     void motorSetCurrent(int run, int hold, int delay);
+    void upgradeMotorFirmware(const QString& ip, quint16 port, const QByteArray& package);
+    bool isMotorFirmwareUpgrading() const;
 
     // ================= PTZ 转发服务 =================
     void startPtzForwarder();
@@ -149,6 +161,7 @@ public:
     DeviceState* state() const { return m_state.get(); }
 
 signals:
+    void m2508AngleServerStatusChanged(const QString& status);
     // 底层电机/指令日志信号转发（经 DeviceContext 收口，View 不直连底层）
     void commandSent(const QString& serialType, const QByteArray& data);
     void motorModeResult(bool isManual);
@@ -156,10 +169,16 @@ signals:
     void motorCurrentResult(int run, int hold, int delay);
     void motorSerialError(const QString& msg);
     void motorTcpError(const QString& msg);
+    void motorFirmwareProgress(int percent, const QString& message);
+    void motorFirmwareFinished(bool success, const QString& message);
     void rtspStatsChanged(const RtspThread::Stats& stats);
     void tofu7ParamsReceived(const DeviceState::TofuParams& params);   // 48M-Tofu7 参数上报
 
 private:
+    QString m2508SyncTarget() const;
+    void syncM2508RecognitionIp(const QJsonObject& params);
+    QString m_m2508SyncAttempt;
+    quint64 m_m2508SyncRevision = 0;
     QString m_deviceId;
     quint64 m_sessionGeneration = 0;
     ConfigManager* m_cfg;
@@ -171,8 +190,14 @@ private:
     DeviceController* m_motor;
     RtspThread* m_video;
     PtzForwarder* m_ptz;
+    M2508Channel* m_m2508;
+    bool m_m2508PositionJog = false;
+    bool m_m2508ManualMove = false;
+    double m_m2508JogValue = 1.0;
     QTimer* m_sysParamTimer;
     QTimer* m_aiCleanupTimer;
+    MotorFirmwareUpdater* m_firmwareUpdater = nullptr;
+    bool m_restoreMotorTcpAfterUpgrade = false;
     void setupTimers();
 
     // 设备数据状态

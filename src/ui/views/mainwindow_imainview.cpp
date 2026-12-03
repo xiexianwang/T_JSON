@@ -5,6 +5,7 @@
 //============================================================================
 #include "mainwindow.h"
 #include "ui_mainwindow.h"
+#include "service/DeviceManager.h"
 #include "ui/components/VideoGridWidget.h"
 #include "ui/components/DeviceTreeWidget.h"
 #include "ui/views/videowidget.h"
@@ -75,11 +76,13 @@ void MainWindow::showDeviceState(const QString& lat, const QString& lon,
         if (height.isEmpty()) ui->statHeight->clear();
         else ui->statHeight->setText(height);
     }
-    if (!pan.isNull()) {
+    const auto* device = DeviceManager::instance().getDevice(m_presenter->currentDeviceId());
+    const bool usesM2508 = device && device->deviceConfig().usesM2508();
+    if (!usesM2508 && !pan.isNull()) {
         if (pan.isEmpty()) ui->statPanAngle->clear();
         else ui->statPanAngle->setText(pan);
     }
-    if (!tilt.isNull()) {
+    if (!usesM2508 && !tilt.isNull()) {
         if (tilt.isEmpty()) ui->statTiltAngle->clear();
         else ui->statTiltAngle->setText(tilt);
     }

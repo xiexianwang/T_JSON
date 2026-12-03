@@ -1,17 +1,33 @@
 ﻿#include "ptzforwarder.h"
+#include "pelcodprotocol.h"
 #include <QDebug>
-#include <QTimer>
 #include <QNetworkProxy>
+#include <QtMath>
+#include <cmath>
+
+namespace {
+QByteArray positionFrame(quint8 address, quint8 command, double degrees)
+{
+    int angle = qRound(std::fmod(degrees, 360.0) * 100.0);
+    if (angle < 0) angle += 36000;
+    if (angle == 36000) angle = 0;
+    return PelcoDProtocol::build(address, 0, command, angle >> 8, angle & 0xFF);
+}
+}
 
 PtzForwarder::PtzForwarder(QObject *parent)
     : QObject(parent),
       m_ptzClient(new QTcpSocket(this)),
-      m_mockServer(new QTcpServer(this))
+      m_mockServer(new QTcpServer(this)),
+      m_reconnectTimer(this)
 {
     m_ptzClient->setProxy(QNetworkProxy::NoProxy); // 禁止使用代理
     connect(m_ptzClient, &QTcpSocket::readyRead, this, &PtzForwarder::onPtzReadyRead);
     connect(m_ptzClient, &QTcpSocket::disconnected, this, &PtzForwarder::onPtzDisconnected);
     connect(m_mockServer, &QTcpServer::newConnection, this, &PtzForwarder::onNewMockConnection);
+    m_reconnectTimer.setSingleShot(true);
+    m_reconnectTimer.setInterval(3000);
+    connect(&m_reconnectTimer, &QTimer::timeout, this, &PtzForwarder::reconnectPtz);
 }
 
 PtzForwarder::~PtzForwarder()
@@ -42,8 +58,59 @@ void PtzForwarder::setOffsets(double panOffset, double tiltOffset)
     m_tiltOffset = tiltOffset;
 }
 
+void PtzForwarder::startAngleServer(const QHostAddress& localIp, quint16 port, quint8 address)
+{
+    m_angleAddress = address;
+    if (m_angleOnly && m_mockServer->isListening() &&
+        m_mockServer->serverAddress() == localIp && mockServerPort() == port) return;
+    stop();
+    m_angleOnly = true;
+    m_mockServer->setProxy(QNetworkProxy::NoProxy);
+    if (m_mockServer->listen(localIp, port)) {
+        updateAngleServerStatus();
+    } else {
+        setAngleServerStatus(tr("未连接：无法监听 TCP %1（%2）").arg(port).arg(m_mockServer->errorString()));
+    }
+}
+
+void PtzForwarder::stopAngleServer()
+{
+    if (m_angleOnly) stop();
+}
+
+void PtzForwarder::publishAngles(double pan, double tilt)
+{
+    if (!m_angleOnly || !m_mockServer->isListening() || !std::isfinite(pan) || !std::isfinite(tilt)) return;
+    broadcast(positionFrame(m_angleAddress, 0x59, pan) + positionFrame(m_angleAddress, 0x5B, tilt));
+}
+
+void PtzForwarder::setAngleServerStatus(const QString& status)
+{
+    if (m_angleServerStatus == status) return;
+    m_angleServerStatus = status;
+    emit angleServerStatusChanged(m_angleServerStatus);
+}
+
+void PtzForwarder::updateAngleServerStatus()
+{
+    if (!m_angleOnly) return;
+    setAngleServerStatus(m_mockClients.isEmpty() ? tr("未连接：等待识别板")
+                                                : tr("已连接（%1）").arg(m_mockClients.size()));
+}
+
+void PtzForwarder::broadcast(const QByteArray& data)
+{
+    for (auto* client : m_mockClients) {
+        if (client->state() != QAbstractSocket::ConnectedState) continue;
+        // 角度持续更新，慢客户端恢复后直接接收新样本。
+        if (m_angleOnly && client->bytesToWrite() != 0) continue;
+        client->write(data);
+    }
+}
+
 void PtzForwarder::flushZeroPosition()
 {
+    if (m_angleOnly) return;
     // 构造 Pan 位置响应帧 (0x59)：角度 0°
     QByteArray panFrame(7, 0);
     panFrame[0] = static_cast<char>(0xFF);
@@ -64,36 +131,37 @@ void PtzForwarder::flushZeroPosition()
     tiltFrame[5] = 0x00;
     tiltFrame[6] = static_cast<char>(0x00 + 0x00 + 0x5B + 0x00 + 0x00);
 
-    for (auto client : m_mockClients) {
-        if (client->state() == QAbstractSocket::ConnectedState) {
-            client->write(panFrame);
-            client->write(tiltFrame);
-        }
-    }
+    broadcast(panFrame + tiltFrame);
 }
 
 void PtzForwarder::stop()
 {
-    m_ptzClient->disconnectFromHost();
+    m_reconnectTimer.stop();
+    m_ptzIp.clear();
+    m_ptzClient->abort();
     m_mockServer->close();
+    m_angleOnly = false;
 
     while (!m_mockClients.isEmpty()) {
         QTcpSocket* client = m_mockClients.takeFirst();
-        client->disconnectFromHost();
+        disconnect(client, nullptr, this, nullptr);
+        client->abort();
         client->deleteLater();
     }
     m_buffer.clear();
+    setAngleServerStatus(tr("未连接"));
 }
 
 void PtzForwarder::onPtzDisconnected()
 {
+    if (m_ptzIp.isEmpty()) return;
     qDebug() << "PTZ disconnected, retrying in 3 seconds...";
-    QTimer::singleShot(3000, this, &PtzForwarder::reconnectPtz);
+    m_reconnectTimer.start();
 }
 
 void PtzForwarder::reconnectPtz()
 {
-    if (m_ptzClient->state() == QAbstractSocket::UnconnectedState) {
+    if (!m_ptzIp.isEmpty() && m_ptzClient->state() == QAbstractSocket::UnconnectedState) {
         qDebug() << "Reconnecting to PTZ:" << m_ptzIp << ":" << m_ptzPort;
         m_ptzClient->connectToHost(m_ptzIp, m_ptzPort);
     }
@@ -206,12 +274,7 @@ void PtzForwarder::parsePelcoD(const QByteArray& frame)
         outFrame[6] = static_cast<char>(sum);
     }
 
-    // 转发 FF 开头的数据（即整个 Pelco-D 帧）
-    for (auto client : m_mockClients) {
-        if (client->state() == QAbstractSocket::ConnectedState) {
-            client->write(outFrame);
-        }
-    }
+    broadcast(outFrame);
 }
 
 
@@ -220,14 +283,16 @@ void PtzForwarder::onNewMockConnection()
     while (QTcpSocket* client = m_mockServer->nextPendingConnection()) {
         qDebug() << "New mock client connected:" << client->peerAddress().toString();
         connect(client, &QTcpSocket::disconnected, this, &PtzForwarder::onMockClientDisconnected);
-        // 如果客户端也发送数据过来，我们可以转发给转台（双向透传）
         connect(client, &QTcpSocket::readyRead, this, [this, client]() {
-            if (m_ptzClient->state() == QAbstractSocket::ConnectedState) {
+            if (m_angleOnly) {
+                client->readAll();
+            } else if (m_ptzClient->state() == QAbstractSocket::ConnectedState) {
                 m_ptzClient->write(client->readAll());
             }
         });
         m_mockClients.append(client);
     }
+    updateAngleServerStatus();
 }
 
 void PtzForwarder::onMockClientDisconnected()
@@ -237,5 +302,6 @@ void PtzForwarder::onMockClientDisconnected()
         qDebug() << "Mock client disconnected:" << client->peerAddress().toString();
         m_mockClients.removeAll(client);
         client->deleteLater();
+        updateAngleServerStatus();
     }
 }

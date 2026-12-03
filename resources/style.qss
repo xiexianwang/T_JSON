@@ -133,6 +133,16 @@ background:qlineargradient(spread:pad,x1:0,y1:0,x2:0,y2:1,stop:0 #484848,stop:1 
 image:None;
 }
 
+QPushButton#btnM2508Stop {
+    padding: 0;
+    border: 1px solid #e99191;
+    border-radius: 13px;
+    background: #a23636;
+}
+QPushButton#btnM2508Stop:hover { background: #bd4545; }
+QPushButton#btnM2508Stop:pressed { background: #802828; }
+QPushButton#btnM2508Stop:focus { border-color: white; }
+
 QToolButton#btnMenu,QPushButton#btnMenu_Min,QPushButton#btnMenu_Max,QPushButton#btnMenu_Close{
 border-radius:3px;
 color:#DCDCDC;
@@ -442,6 +452,10 @@ QAbstractScrollArea{
 
 QScrollArea{
     border:0px;
+}
+
+QScrollArea#scrollPtzStatus, QWidget#ptzStatusBody {
+    background: transparent;
 }
 
 QWidget#widgetControl {

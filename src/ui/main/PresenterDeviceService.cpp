@@ -69,6 +69,7 @@ void PresenterDeviceService::activateDevice(const QString& deviceId, const Devic
     m_view->setVideoStatusText(deviceId, QString());
 
     if (deviceChanged) emit deviceSwitched();
+    else ctx->updateM2508Channel();
 
     // 无可用视频槽位时提示用户（TCP 仍会连接，但不会有画面）
     if (!m_view->setVideoFrame(deviceId, QImage())) {
@@ -176,6 +177,7 @@ bool PresenterDeviceService::isMotorTcpOpen(const QString& deviceId) const
 void PresenterDeviceService::resetForSwitch(DeviceContext* oldCtx)
 {
     if (oldCtx) {
+        oldCtx->closeM2508Channel();
         oldCtx->closeMotorTcp();
         oldCtx->closeMotorSerial();
     }
